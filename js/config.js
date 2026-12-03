@@ -35,6 +35,8 @@ const CONFIG = {
   // Gemini Edge Function integration (key lives only in Supabase server secrets)
   GEMINI_ENABLED:       true,
   GEMINI_FUNCTION_NAME: "generate-listing-ai",
+  SHOPPING_FUNCTION_NAME: "shopping-assistant",
+  CHAT_FUNCTION_NAME:     "chat-assistant",
 };
 
 let _supabaseClient = null;
@@ -60,6 +62,7 @@ function getSupabaseClient() {
         persistSession:     true,
         autoRefreshToken:   true,
         detectSessionInUrl: true,
+        storage:            typeof window !== "undefined" ? window.localStorage : undefined,
       },
     });
   }

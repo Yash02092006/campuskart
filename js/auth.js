@@ -10,6 +10,9 @@ let _currentUser = null;
 let _authListeners = [];
 let _recoveryListeners = [];
 let _authSubBound = false;
+let _pendingAuthNotice = null;
+let _restorePromise = null;
+let _lastSessionKey = "";
 
 function _isLiveAuth() {
   return Boolean(window.CK_SUPABASE && window.CK_SUPABASE.isConfigured());
@@ -62,12 +65,14 @@ async function _loadLiveUserFromSession(session) {
   if (profile && profile.account_status === "suspended") {
     await client.auth.signOut();
     _currentUser = null;
+    _lastSessionKey = "";
     throw new Error("This account has been suspended. Please contact support.");
   }
 
   if (profile && profile.account_status === "deactivated") {
     await client.auth.signOut();
     _currentUser = null;
+    _lastSessionKey = "";
     throw new Error("This account has been deactivated.");
   }
 
@@ -86,8 +91,14 @@ async function _loadLiveUserFromSession(session) {
     createdAt:     (profile && profile.created_at) || authUser.created_at,
     accessToken:   session.access_token,
   };
+  _lastSessionKey = _sessionKey(session);
 
   return _currentUser;
+}
+
+function _sessionKey(session) {
+  if (!session || !session.user) return "";
+  return `${session.user.id}:${session.access_token || ""}`;
 }
 
 function _bindSupabaseAuthListener() {
@@ -97,9 +108,13 @@ function _bindSupabaseAuthListener() {
 
   _authSubBound = true;
   client.auth.onAuthStateChange(async (event, session) => {
+    // INITIAL_SESSION is already handled deterministically by restoreSession()
+    if (event === "INITIAL_SESSION") return;
+
     if (event === "PASSWORD_RECOVERY") {
       try {
         await _loadLiveUserFromSession(session);
+        _lastSessionKey = _sessionKey(session);
         _notifyAuthChange();
       } catch {}
       _notifyPasswordRecovery();
@@ -108,44 +123,116 @@ function _bindSupabaseAuthListener() {
 
     if (event === "SIGNED_OUT" || !session) {
       _currentUser = null;
+      _lastSessionKey = "";
       _notifyAuthChange();
       return;
     }
 
     if (event === "SIGNED_IN" || event === "TOKEN_REFRESHED" || event === "USER_UPDATED") {
+      const nextKey = _sessionKey(session);
+      if (event === "SIGNED_IN" && nextKey && nextKey === _lastSessionKey && _currentUser) {
+        return;
+      }
       try {
         await _loadLiveUserFromSession(session);
-      } catch {
-        _currentUser = null;
+        _lastSessionKey = nextKey;
+        _notifyAuthChange();
+      } catch (err) {
+        if (err && /suspended|deactivated/i.test(err.message || "")) {
+          _currentUser = null;
+          _lastSessionKey = "";
+          _pendingAuthNotice = { type: "error", message: err.message };
+          _notifyAuthChange();
+        }
       }
-      _notifyAuthChange();
     }
   });
 }
 
-async function restoreSession() {
-  if (!_isLiveAuth()) {
-    _currentUser = null;
-    _notifyAuthChange();
-    return null;
-  }
-
-  _bindSupabaseAuthListener();
-  const client = window.CK_SUPABASE.getClient();
+function _extractOAuthCallbackNotice() {
   try {
-    const { data, error } = await client.auth.getSession();
-    if (error || !data || !data.session) {
+    const searchParams = new URLSearchParams(window.location.search || "");
+    const rawHash = (window.location.hash || "").replace(/^#/, "");
+    const hashParams = rawHash.includes("=") ? new URLSearchParams(rawHash) : new URLSearchParams();
+
+    const errParam = searchParams.get("error") || hashParams.get("error") || "";
+    const errCode  = searchParams.get("error_code") || hashParams.get("error_code") || "";
+    const errDesc  = searchParams.get("error_description") || hashParams.get("error_description") || "";
+
+    if (!errParam && !errCode) return;
+
+    const combined = `${errParam} ${errCode} ${errDesc}`.trim();
+    const isCancelled = errParam === "access_denied" || /access_denied|cancel|denied/i.test(combined);
+    const message = isCancelled
+      ? "Google sign-in was cancelled. You can try again or sign in with your email and password."
+      : _friendlyAuthError({ message: errDesc || errParam, code: errCode });
+
+    _pendingAuthNotice = {
+      type: isCancelled ? "info" : "error",
+      message,
+    };
+
+    // Strip OAuth error params cleanly without altering normal query/route state
+    ["error", "error_code", "error_description"].forEach((k) => {
+      searchParams.delete(k);
+      hashParams.delete(k);
+    });
+    const nextSearch = searchParams.toString();
+    const nextHash   = hashParams.toString();
+    const cleanUrl   = window.location.pathname +
+      (nextSearch ? `?${nextSearch}` : "") +
+      (nextHash ? `#${nextHash}` : "");
+    window.history.replaceState({}, document.title, cleanUrl);
+  } catch {}
+}
+
+function consumeAuthNotice() {
+  const notice = _pendingAuthNotice;
+  _pendingAuthNotice = null;
+  return notice;
+}
+
+async function restoreSession() {
+  if (_restorePromise) return _restorePromise;
+
+  _restorePromise = (async () => {
+    _extractOAuthCallbackNotice();
+
+    if (!_isLiveAuth()) {
       _currentUser = null;
+      _lastSessionKey = "";
       _notifyAuthChange();
       return null;
     }
-    await _loadLiveUserFromSession(data.session);
-  } catch {
-    _currentUser = null;
-  }
 
-  _notifyAuthChange();
-  return _currentUser;
+    const client = window.CK_SUPABASE.getClient();
+    try {
+      const { data, error } = await client.auth.getSession();
+      if (error || !data || !data.session) {
+        _currentUser = null;
+        _lastSessionKey = "";
+      } else {
+        await _loadLiveUserFromSession(data.session);
+        _lastSessionKey = _sessionKey(data.session);
+      }
+    } catch (err) {
+      if (err && /suspended|deactivated/i.test(err.message || "")) {
+        _pendingAuthNotice = { type: "error", message: err.message };
+      }
+      _currentUser = null;
+      _lastSessionKey = "";
+    }
+
+    _bindSupabaseAuthListener();
+    _notifyAuthChange();
+    return _currentUser;
+  })();
+
+  try {
+    return await _restorePromise;
+  } finally {
+    _restorePromise = null;
+  }
 }
 
 async function refreshProfile() {
@@ -217,20 +304,48 @@ async function signUp({ name, email, password, confirmPassword, campus, accepted
 
   const client = window.CK_SUPABASE.getClient();
   const redirectUrl = window.location.origin + window.location.pathname;
-  const { data, error } = await client.auth.signUp({
-    email:    cleanEmail,
-    password,
-    options: {
-      emailRedirectTo: redirectUrl,
-      data: {
-        full_name: cleanName,
-        name:      cleanName,
-        campus:    cleanCampus,
+  let result;
+  try {
+    result = await client.auth.signUp({
+      email:    cleanEmail,
+      password,
+      options: {
+        emailRedirectTo: redirectUrl,
+        data: {
+          full_name: cleanName,
+          name:      cleanName,
+          campus:    cleanCampus,
+        },
       },
-    },
-  });
+    });
+  } catch (err) {
+    throw new Error(_friendlyAuthError(err));
+  }
 
-  if (error) throw new Error(_friendlyAuthError(error));
+  const { data, error } = result || {};
+  if (error) {
+    if (_isDuplicateSignupError(error)) {
+      return {
+        success:                 false,
+        possibleExistingAccount: true,
+        email:                   cleanEmail,
+        message:                 "An account with this email may already exist. Try logging in instead.",
+      };
+    }
+    throw new Error(_friendlyAuthError(error));
+  }
+
+  // When email confirmation is enabled, Supabase intentionally returns an existing
+  // user with an empty identities array instead of exposing account existence via error.
+  const identities = data && data.user ? data.user.identities : null;
+  if (data && data.user && Array.isArray(identities) && identities.length === 0) {
+    return {
+      success:                 false,
+      possibleExistingAccount: true,
+      email:                   cleanEmail,
+      message:                 "An account with this email may already exist. Try logging in instead.",
+    };
+  }
 
   const needsConfirmation = Boolean(data && data.user && !data.session);
   if (data && data.session) {
@@ -246,6 +361,31 @@ async function signUp({ name, email, password, confirmPassword, campus, accepted
       ? "Account created. Check your email and click the confirmation link before signing in."
       : "Account created and signed in.",
   };
+}
+
+async function signInWithGoogle() {
+  if (!_isLiveAuth()) {
+    throw new Error(
+      "Authentication service is not configured yet. Add your Supabase URL and public anon key in js/config.js to continue with Google."
+    );
+  }
+
+  const client = window.CK_SUPABASE.getClient();
+  let result;
+  try {
+    result = await client.auth.signInWithOAuth({
+      provider: "google",
+      options: {
+        redirectTo: window.location.origin,
+      },
+    });
+  } catch (err) {
+    throw new Error(_friendlyAuthError(err));
+  }
+
+  const { data, error } = result || {};
+  if (error) throw new Error(_friendlyAuthError(error));
+  return { success: true, url: data && data.url ? data.url : "" };
 }
 
 async function resendConfirmation(email) {
@@ -302,6 +442,7 @@ async function signOut() {
     if (client) await client.auth.signOut();
   }
   _currentUser = null;
+  _lastSessionKey = "";
   _notifyAuthChange();
 }
 
@@ -349,16 +490,44 @@ async function updatePassword(newPassword, confirmPassword) {
   return { success: true, message: "Password updated successfully." };
 }
 
+function _isDuplicateSignupError(err) {
+  const msg  = ((err && err.message) || "").toLowerCase();
+  const code = ((err && err.code) || "").toLowerCase();
+  return (
+    code === "user_already_exists" ||
+    code === "email_exists" ||
+    msg.includes("user already registered") ||
+    msg.includes("already exists")
+  );
+}
+
 function _friendlyAuthError(err) {
-  const msg = (err && err.message) || "";
+  const msg  = (err && err.message) || "";
+  const code = ((err && err.code) || "").toLowerCase();
+  const name = (err && err.name) || "";
+
+  if (
+    name === "AuthRetryableFetchError" ||
+    err && err.status === 0 ||
+    /failed to fetch|networkerror|network request failed|load failed/i.test(msg) ||
+    (typeof navigator !== "undefined" && navigator.onLine === false)
+  ) {
+    return "Network error while connecting to authentication service. Check your internet connection and try again.";
+  }
   if (msg.includes("Email not confirmed")) {
     return "Please confirm your email via the verification link sent to your inbox before signing in.";
   }
   if (msg.includes("Invalid login credentials")) {
     return "Incorrect email or password. Please check your credentials and try again.";
   }
-  if (msg.includes("User already registered")) {
-    return "An account with this email already exists. Try signing in instead.";
+  if (_isDuplicateSignupError(err)) {
+    return "An account with this email may already exist. Try logging in instead.";
+  }
+  if (/unsupported provider|provider is not enabled|oauth.*disabled/i.test(msg) || code === "validation_failed") {
+    return "Google sign-in is not configured on this project yet. Please sign in with email and password.";
+  }
+  if (/access_denied|cancel|denied/i.test(msg)) {
+    return "Google sign-in was cancelled. You can try again or sign in with email and password.";
   }
   if (msg.includes("Password should be at least")) {
     return "Password must be at least 8 characters long.";
@@ -373,8 +542,10 @@ window.AUTH = {
   isLiveAuth:               _isLiveAuth,
   restoreSession,
   refreshProfile,
+  consumeAuthNotice,
   evaluatePasswordStrength,
   signUp,
+  signInWithGoogle,
   resendConfirmation,
   signIn,
   signOut,

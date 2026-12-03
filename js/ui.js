@@ -7,6 +7,22 @@
  */
 
 let _pendingConfirmationEmail = "";
+let _duplicateSignupEmail = "";
+let _oauthRequestInFlight = false;
+
+function _googleAuthButtonHtml(panel) {
+  return `
+    <div class="auth-divider"><span>or</span></div>
+    <button type="button" class="btn-google" id="btn-google-${panel}" onclick="UI.handleGoogleAuth('${panel}')">
+      <svg class="google-logo" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
+        <path fill="#4285F4" d="M23.745 12.27c0-.79-.07-1.54-.19-2.27H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-8.97z"/>
+        <path fill="#34A853" d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.11-6.72-4.96H1.29v3.14C3.26 21.3 7.31 24 12 24z"/>
+        <path fill="#FBBC05" d="M5.28 14.24c-.24-.72-.38-1.49-.38-2.24s.14-1.52.38-2.24V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.99-3.14z"/>
+        <path fill="#EA4335" d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96z"/>
+      </svg>
+      <span>Continue with Google</span>
+    </button>`;
+}
 
 function _buildCampusOptionsHtml() {
   const list = (window.CK_CAMPUS && window.CK_CAMPUS.list()) || [];
@@ -71,7 +87,8 @@ function _clearAllFieldErrors() {
     "auth-signup-password", "auth-signup-confirm", "auth-terms",
     "auth-forgot-email", "auth-recovery-password", "auth-recovery-confirm",
   ].forEach((id) => _setFieldError(id, ""));
-  ["signin", "signup", "forgot", "recovery"].forEach((p) => _setAuthError(p, ""));
+  ["signin", "signup", "confirm", "forgot", "recovery"].forEach((p) => _setAuthError(p, ""));
+  _setSignupDuplicateNotice("");
 }
 
 function injectAuthModal() {
@@ -126,6 +143,7 @@ function injectAuthModal() {
         </div>
         <div id="auth-error-signin" class="auth-error hidden"></div>
         <button type="button" class="btn btn-primary btn-full" id="btn-signin" onclick="UI.handleSignIn()">Sign In</button>
+        ${_googleAuthButtonHtml("signin")}
         <p class="auth-link-row">
           <a onclick="UI.showAuthTab('forgot')">Forgot password?</a>
         </p>
@@ -197,8 +215,15 @@ function injectAuthModal() {
           </div>
         </div>
 
+        <div id="auth-notice-signup" class="auth-notice hidden" role="alert">
+          <span id="auth-notice-signup-text"></span>
+          <button type="button" class="auth-notice-link" id="btn-duplicate-login" onclick="UI.switchToSignInWithEmail()">
+            Log in instead →
+          </button>
+        </div>
         <div id="auth-error-signup" class="auth-error hidden"></div>
         <button type="button" class="btn btn-primary btn-full" id="btn-signup" onclick="UI.handleSignUp()">Create Account</button>
+        ${_googleAuthButtonHtml("signup")}
         <p class="auth-link-row">
           Already have an account? <a onclick="UI.showAuthTab('signin')">Sign in</a>
         </p>
@@ -313,6 +338,8 @@ function openAuthModal(defaultTab = "signin") {
 function closeAuthModal() {
   const modal = document.getElementById("auth-modal");
   if (modal) modal.classList.add("hidden");
+  _oauthRequestInFlight = false;
+  ["signin", "signup"].forEach((p) => _setButtonLoading("btn-google-" + p, false));
 }
 
 function showAuthTab(tab) {
@@ -352,15 +379,45 @@ function _setAuthError(panel, message) {
   el.classList.toggle("hidden", !message);
 }
 
-function _setButtonLoading(btnId, loading) {
+function _setSignupDuplicateNotice(message) {
+  const box = document.getElementById("auth-notice-signup");
+  const txt = document.getElementById("auth-notice-signup-text");
+  if (!box || !txt) return;
+  txt.textContent = message || "";
+  box.classList.toggle("hidden", !message);
+}
+
+function switchToSignInWithEmail() {
+  const emailToPrefill =
+    _duplicateSignupEmail ||
+    ((document.getElementById("auth-signup-email") || {}).value || "").trim();
+  _duplicateSignupEmail = "";
+  showAuthTab("signin");
+  const emailInput = document.getElementById("auth-email");
+  const passwordInput = document.getElementById("auth-password");
+  if (emailInput && emailToPrefill) {
+    emailInput.value = emailToPrefill;
+  }
+  if (passwordInput) {
+    passwordInput.focus();
+  } else if (emailInput) {
+    emailInput.focus();
+  }
+}
+
+function _setButtonLoading(btnId, loading, loadingText = "Please wait…") {
   const btn = document.getElementById(btnId);
   if (!btn) return;
-  if (loading && !btn.dataset.originalText) {
-    btn.dataset.originalText = btn.textContent;
+  if (loading && btn.dataset.originalHtml === undefined) {
+    btn.dataset.originalHtml = btn.innerHTML;
   }
   btn.disabled = loading;
-  btn.textContent = loading ? "Please wait…" : (btn.dataset.originalText || btn.textContent);
-  if (!loading) delete btn.dataset.originalText;
+  if (loading) {
+    btn.textContent = loadingText;
+  } else if (btn.dataset.originalHtml !== undefined) {
+    btn.innerHTML = btn.dataset.originalHtml;
+    delete btn.dataset.originalHtml;
+  }
 }
 
 async function handleSignIn() {
@@ -433,7 +490,16 @@ async function handleSignUp() {
   _setButtonLoading("btn-signup", true);
   try {
     const result = await window.AUTH.signUp({ name, email, password, confirmPassword, campus, acceptedTerms });
+    if (result.possibleExistingAccount) {
+      _duplicateSignupEmail = result.email || email.toLowerCase();
+      _setSignupDuplicateNotice(
+        result.message || "An account with this email may already exist. Try logging in instead."
+      );
+      return;
+    }
+
     if (result.success) {
+      _duplicateSignupEmail = "";
       if (result.needsEmailConfirmation) {
         _pendingConfirmationEmail = result.email || email.toLowerCase();
         const targetEl = document.getElementById("confirm-email-target");
@@ -449,6 +515,29 @@ async function handleSignUp() {
     _setAuthError("signup", err.message);
   } finally {
     _setButtonLoading("btn-signup", false);
+  }
+}
+
+async function handleGoogleAuth(panel = "signin") {
+  if (_oauthRequestInFlight) return;
+  const activePanel = panel === "signup" ? "signup" : "signin";
+  const btnId = "btn-google-" + activePanel;
+
+  _clearAllFieldErrors();
+  _oauthRequestInFlight = true;
+  _setButtonLoading(btnId, true, "Redirecting to Google…");
+  const resetTimer = setTimeout(() => {
+    _setButtonLoading(btnId, false);
+    _oauthRequestInFlight = false;
+  }, 8000);
+
+  try {
+    await window.AUTH.signInWithGoogle();
+  } catch (err) {
+    clearTimeout(resetTimer);
+    _setAuthError(activePanel, (err && err.message) || "Google sign-in failed. Please try again.");
+    _setButtonLoading(btnId, false);
+    _oauthRequestInFlight = false;
   }
 }
 
@@ -603,11 +692,14 @@ window.UI = {
   openAuthModal,
   closeAuthModal,
   showAuthTab,
+  setAuthError: _setAuthError,
+  switchToSignInWithEmail,
   togglePasswordField,
   updatePasswordStrength,
   toggleTermsSummary,
   handleSignIn,
   handleSignUp,
+  handleGoogleAuth,
   handleResendConfirmation,
   handleForgotPassword,
   handleUpdateRecoveryPassword,

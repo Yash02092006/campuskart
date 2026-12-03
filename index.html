@@ -23,10 +23,9 @@
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="style.css" />
 
-  <!-- Supabase JS v2 SDK -->
+  <!-- Supabase JS v2 SDK (must load before config/auth/api/script modules) -->
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.min.js"
-          onerror="console.warn('Supabase SDK could not be loaded')"
-          defer></script>
+          onerror="console.warn('Supabase SDK could not be loaded')"></script>
 
   <!-- CampusKart Frontend Modules (must load before script.js) -->
   <script src="js/config.js"></script>
@@ -210,6 +209,9 @@
             <div class="hero-actions">
               <button class="btn btn-primary btn-large" onclick="navigate('explore')">
                 <i data-lucide="compass"></i> Explore Products
+              </button>
+              <button class="btn btn-outline btn-large" onclick="openShoppingAssistantView()">
+                <i data-lucide="sparkles"></i> AI Shopping Assistant
               </button>
               <button class="btn btn-outline btn-large" onclick="navigate('sell')">
                 <i data-lucide="plus-circle"></i> List an Item
@@ -419,6 +421,16 @@
               <button class="filter-toggle-btn" onclick="toggleFilterSidebar()" aria-label="Toggle filters">
                 <i data-lucide="sliders-horizontal"></i> Filters
               </button>
+              <button
+                type="button"
+                class="btn btn-outline btn-sm shopping-ai-toggle-btn"
+                id="shopping-ai-toggle-btn"
+                onclick="toggleShoppingAssistant()"
+                aria-expanded="true"
+                aria-controls="shopping-ai-body"
+              >
+                <i data-lucide="sparkles"></i> AI Assistant
+              </button>
               <select id="sort-select" onchange="applyFilters()" class="sort-select" aria-label="Sort products">
                 <option value="newest">Newest First</option>
                 <option value="price-asc">Price: Low to High</option>
@@ -427,6 +439,86 @@
               </select>
             </div>
           </div>
+
+          <!-- Phase 5: CampusKart-Only AI Shopping Assistant -->
+          <section class="shopping-ai-card" id="shopping-ai-section" aria-label="CampusKart AI Shopping Assistant">
+            <div class="shopping-ai-header">
+              <div class="shopping-ai-heading">
+                <span class="ai-pill-badge"><i data-lucide="sparkles"></i> CampusKart DB Only</span>
+                <div>
+                  <h3>CampusKart Shopping Assistant</h3>
+                  <p>Search &amp; compare active campus listings by budget, cheapest price, and best value.</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                class="btn-link shopping-ai-collapse-btn"
+                id="shopping-ai-collapse-btn"
+                onclick="toggleShoppingAssistant()"
+                aria-expanded="true"
+                aria-controls="shopping-ai-body"
+              >
+                Hide
+              </button>
+            </div>
+
+            <div class="shopping-ai-body" id="shopping-ai-body">
+              <form class="shopping-ai-form" id="shopping-ai-form" onsubmit="handleShoppingAssistantSubmit(event)">
+                <div class="shopping-query-wrap">
+                  <i data-lucide="search" aria-hidden="true"></i>
+                  <input
+                    type="text"
+                    id="shopping-query-input"
+                    placeholder="Ask e.g. 'scientific calculator under ₹800' or 'best value electronics'…"
+                    maxlength="300"
+                    autocomplete="off"
+                    aria-label="What are you looking for on CampusKart?"
+                  />
+                </div>
+                <div class="shopping-budget-pair">
+                  <input
+                    type="number"
+                    id="shopping-budget-min"
+                    min="0"
+                    step="1"
+                    placeholder="Min ₹"
+                    aria-label="Minimum budget in rupees"
+                  />
+                  <input
+                    type="number"
+                    id="shopping-budget-max"
+                    min="1"
+                    step="1"
+                    placeholder="Max ₹"
+                    aria-label="Maximum budget in rupees"
+                  />
+                </div>
+                <div class="shopping-form-actions">
+                  <button type="submit" class="btn btn-primary" id="shopping-submit-btn">
+                    <i data-lucide="sparkles"></i> Compare &amp; Recommend
+                  </button>
+                  <button
+                    type="button"
+                    class="btn btn-outline hidden"
+                    id="shopping-clear-btn"
+                    onclick="resetShoppingAssistant()"
+                  >
+                    Clear
+                  </button>
+                </div>
+              </form>
+
+              <div class="shopping-quick-chips" aria-label="Example shopping queries">
+                <button type="button" class="shopping-chip" onclick="useShoppingPrompt('Cheapest electronics')">Cheapest electronics</button>
+                <button type="button" class="shopping-chip" onclick="useShoppingPrompt('Items under ₹1,000', null, 1000)">Under ₹1,000</button>
+                <button type="button" class="shopping-chip" onclick="useShoppingPrompt('Best value good condition under ₹5,000', null, 5000)">Best value under ₹5,000</button>
+                <button type="button" class="shopping-chip" onclick="useShoppingPrompt('Books under ₹500', null, 500)">Books under ₹500</button>
+              </div>
+
+              <div class="shopping-status-banner hidden" id="shopping-status-banner" role="status"></div>
+              <div class="shopping-ai-results hidden" id="shopping-ai-results"></div>
+            </div>
+          </section>
 
           <div class="active-filters" id="active-filters" aria-live="polite"></div>
 
@@ -469,15 +561,21 @@
 
               <div class="form-section">
                 <h3><i data-lucide="info"></i> Basic Information</h3>
+                <p class="sell-review-note">
+                  <i data-lucide="sparkles"></i>
+                  <span>AI suggestions are estimates. Review and confirm all details before publishing.</span>
+                </p>
+
                 <div class="form-group">
-                  <label for="f-title">Product Title *</label>
+                  <label for="f-title">Product Title <span class="req-star" aria-hidden="true">*</span></label>
                   <input type="text" id="f-title" placeholder="e.g. Engineering Mathematics by R.D. Sharma" required maxlength="80" />
+                  <span id="err-f-title" class="field-error hidden"></span>
                   <span class="form-hint">Be specific — good titles get more views</span>
                 </div>
 
                 <div class="form-row">
                   <div class="form-group">
-                    <label for="f-category">Category *</label>
+                    <label for="f-category">Category <span class="req-star" aria-hidden="true">*</span></label>
                     <select id="f-category" required>
                       <option value="">Select category</option>
                       <option>Books</option>
@@ -489,9 +587,10 @@
                       <option>Clothing</option>
                       <option>Other</option>
                     </select>
+                    <span id="err-f-category" class="field-error hidden"></span>
                   </div>
                   <div class="form-group">
-                    <label for="f-condition">Condition *</label>
+                    <label for="f-condition">Condition <span class="req-star" aria-hidden="true">*</span></label>
                     <select id="f-condition" required>
                       <option value="">Select condition</option>
                       <option>New</option>
@@ -499,24 +598,28 @@
                       <option>Good</option>
                       <option>Used</option>
                     </select>
+                    <span id="err-f-condition" class="field-error hidden"></span>
                   </div>
                 </div>
 
                 <div class="form-row">
                   <div class="form-group">
-                    <label for="f-price">Selling Price (₹) *</label>
+                    <label for="f-price">Selling Price (₹) <span class="req-star" aria-hidden="true">*</span></label>
                     <input type="number" id="f-price" placeholder="250" min="1" required />
+                    <span id="err-f-price" class="field-error hidden"></span>
                   </div>
                   <div class="form-group">
-                    <label for="f-original-price">Original Price (₹)</label>
+                    <label for="f-original-price">Original Price (₹) <span class="label-optional">(Optional)</span></label>
                     <input type="number" id="f-original-price" placeholder="800" min="1" />
-                    <span class="form-hint">Optional — shows discount to buyers</span>
+                    <span id="err-f-original-price" class="field-error hidden"></span>
+                    <span class="form-hint">Must be higher than selling price to show discount badge</span>
                   </div>
                 </div>
 
                 <div class="form-group">
-                  <label for="f-description">Description *</label>
+                  <label for="f-description">Description <span class="req-star" aria-hidden="true">*</span></label>
                   <textarea id="f-description" rows="4" placeholder="Describe the item's condition, age, any wear and tear, edition, accessories included…" required maxlength="500"></textarea>
+                  <span id="err-f-description" class="field-error hidden"></span>
                   <span class="char-count" id="desc-char">0 / 500</span>
                 </div>
               </div>
@@ -526,11 +629,12 @@
                 <h3><i data-lucide="map-pin"></i> Campus &amp; Pickup</h3>
                 <div class="form-row">
                   <div class="form-group">
-                    <label for="f-campus">Choose your campus *</label>
+                    <label for="f-campus">Choose your campus <span class="req-star" aria-hidden="true">*</span></label>
                     <select id="f-campus" required></select>
+                    <span id="err-f-campus" class="field-error hidden"></span>
                   </div>
                   <div class="form-group">
-                    <label for="f-pickup">Campus Pickup Location *</label>
+                    <label for="f-pickup">Campus Pickup Location <span class="req-star" aria-hidden="true">*</span></label>
                     <select id="f-pickup" required>
                       <option value="">Select pickup point</option>
                       <option>University Main Gate</option>
@@ -541,6 +645,7 @@
                       <option>Sports Complex</option>
                       <option>Other</option>
                     </select>
+                    <span id="err-f-pickup" class="field-error hidden"></span>
                   </div>
                 </div>
                 <div class="form-group">
@@ -550,21 +655,27 @@
                 </div>
               </div>
 
-              <!-- Image Upload -->
+              <!-- Image Upload (1–5 images shared with Smart Helper) -->
               <div class="form-section">
-                <h3><i data-lucide="image"></i> Product Image</h3>
-                <div class="image-upload-area" id="upload-area" onclick="document.getElementById('f-image').click()" role="button" tabindex="0" aria-label="Upload product image">
+                <h3><i data-lucide="image"></i> Product Images <span class="label-optional">(Optional)</span> <span class="section-meta-count" id="sell-images-count">(0 / 5)</span></h3>
+                <div class="image-upload-area" id="upload-area" onclick="openSellImagePicker()" role="button" tabindex="0" aria-label="Upload up to 5 product images">
                   <div class="upload-placeholder" id="upload-placeholder">
                     <i data-lucide="upload-cloud"></i>
-                    <p>Click to upload image</p>
-                    <span>JPG, PNG or WEBP · Max 5 MB</span>
+                    <p>Click or drag &amp; drop up to 5 images</p>
+                    <span>JPG, JPEG, PNG or WEBP · Max 5 MB per image</span>
                   </div>
-                  <img id="image-preview" class="hidden" alt="Image preview" />
-                  <input type="file" id="f-image" accept="image/jpeg,image/png,image/webp" onchange="previewImage(event)" hidden aria-label="Choose image file" />
+                  <div class="multi-preview-grid hidden" id="sell-image-grid"></div>
+                  <input type="file" id="f-image" accept="image/jpeg,image/png,image/webp" multiple onchange="handleListingImagesSelected(event)" hidden aria-label="Choose listing images" />
+                  <input type="file" id="f-image-replace" accept="image/jpeg,image/png,image/webp" onchange="handleReplaceImageSelected(event)" hidden aria-label="Replace listing image" />
                 </div>
-                <button type="button" class="btn btn-ghost" onclick="clearImage()" id="clear-image-btn" style="display:none;margin-top:0.75rem;">
-                  <i data-lucide="x"></i> Remove image
-                </button>
+                <div class="upload-actions-row hidden" id="sell-image-actions">
+                  <button type="button" class="btn btn-outline btn-sm" id="sell-add-more-btn" onclick="openSellImagePicker()">
+                    <i data-lucide="plus"></i> Add photos
+                  </button>
+                  <button type="button" class="btn btn-ghost btn-sm" onclick="clearImage()" id="clear-image-btn">
+                    <i data-lucide="trash-2"></i> Clear all
+                  </button>
+                </div>
               </div>
 
               <button type="submit" class="btn btn-primary btn-large btn-full">
@@ -576,89 +687,203 @@
           <!-- Smart Helper Panel -->
           <div class="ai-assistant-panel">
             <div class="ai-panel-header">
-              <div class="ai-badge"><i data-lucide="sparkles"></i> AI Listing Helper</div>
+              <div class="ai-badge"><i data-lucide="sparkles"></i> Gemini Vision Listing Creator</div>
               <h3>Smart Listing Helper</h3>
-              <p>Generate a description, estimated price range &amp; selling tips</p>
-              <p class="ai-disclaimer" id="ai-mode-disclaimer">Estimates only — review and edit every suggestion before publishing.</p>
+              <p>Upload 1–5 product photos to auto-draft title, specs, condition &amp; price estimates</p>
+              <p class="ai-disclaimer" id="ai-mode-disclaimer">Estimates only — AI suggestions are never auto-published and must be reviewed.</p>
             </div>
 
             <div class="ai-form">
-              <div class="form-group">
-                <label for="ai-product">Product Title *</label>
-                <input type="text" id="ai-product" placeholder="e.g. Casio FX-991EX Calculator" maxlength="80" />
+              <div class="ai-form-header-row">
+                <div class="ai-photo-header">
+                  <label>Product Photos (1–5) <span class="ai-optional-pill" id="ai-images-count">0 / 5</span></label>
+                  <button type="button" class="clear-btn hidden" id="ai-clear-images-btn" onclick="clearImage()">Clear photos</button>
+                </div>
+                <div class="ai-dropzone" id="ai-upload-area" onclick="openSellImagePicker()" role="button" tabindex="0" aria-label="Add or drag product photos for AI Vision analysis">
+                  <div class="ai-dropzone-empty" id="ai-upload-placeholder">
+                    <i data-lucide="camera"></i>
+                    <span>Click or drag 1–5 JPG/PNG/WEBP photos here</span>
+                    <small>Analyzed temporarily by Gemini Vision · Uploaded only when you publish</small>
+                  </div>
+                  <div class="multi-preview-grid compact hidden" id="ai-image-grid"></div>
+                </div>
+                <div class="ai-progress-row hidden" id="ai-image-progress"></div>
               </div>
 
-              <div class="ai-form-row">
-                <div class="form-group">
-                  <label for="ai-category">Category *</label>
-                  <select id="ai-category">
-                    <option value="">Select category</option>
-                    <option>Books</option>
-                    <option>Electronics</option>
-                    <option>Stationery</option>
-                    <option>Furniture</option>
-                    <option>Sports</option>
-                    <option>Hostel Essentials</option>
-                    <option>Clothing</option>
-                    <option>Other</option>
-                  </select>
+              <div class="ai-context-section">
+                <div class="ai-context-heading">
+                  <h4>Additional Information for AI <span class="label-optional">(Optional)</span></h4>
+                  <p class="ai-context-sub">Leave blank if uploading photos — Gemini Vision can infer details from your images.</p>
                 </div>
-                <div class="form-group">
-                  <label for="ai-condition">Condition *</label>
-                  <select id="ai-condition">
-                    <option value="">Select condition</option>
-                    <option>New</option>
-                    <option>Like New</option>
-                    <option>Good</option>
-                    <option>Used</option>
-                  </select>
-                </div>
-              </div>
 
-              <div class="ai-form-row">
                 <div class="form-group">
-                  <label for="ai-price">Target Price (₹)</label>
-                  <input type="number" id="ai-price" placeholder="Optional" min="1" max="10000000" />
+                  <label for="ai-product">Product Name / Model Hint</label>
+                  <input type="text" id="ai-product" placeholder="e.g. Casio FX-991EX or let AI detect" maxlength="80" />
                 </div>
-                <div class="form-group">
-                  <label for="ai-original">Original Price (₹)</label>
-                  <input type="number" id="ai-original" placeholder="Optional" min="1" max="10000000" />
-                </div>
-              </div>
 
-              <div class="form-group">
-                <label for="ai-details">Optional Details</label>
-                <textarea id="ai-details" rows="2" placeholder="Age, wear and tear, edition, or included accessories…" maxlength="300"></textarea>
-                <span class="char-count" id="ai-details-char">0 / 300</span>
+                <div class="ai-form-row">
+                  <div class="form-group">
+                    <label for="ai-category">Category Hint</label>
+                    <select id="ai-category">
+                      <option value="">Auto-detect or choose</option>
+                      <option>Books</option>
+                      <option>Electronics</option>
+                      <option>Stationery</option>
+                      <option>Furniture</option>
+                      <option>Sports</option>
+                      <option>Hostel Essentials</option>
+                      <option>Clothing</option>
+                      <option>Other</option>
+                    </select>
+                  </div>
+                  <div class="form-group">
+                    <label for="ai-condition">Condition Hint</label>
+                    <select id="ai-condition">
+                      <option value="">Auto-estimate or choose</option>
+                      <option>New</option>
+                      <option>Like New</option>
+                      <option>Good</option>
+                      <option>Used</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div class="ai-form-row">
+                  <div class="form-group">
+                    <label for="ai-age">Age / Usage</label>
+                    <input type="text" id="ai-age" placeholder="e.g. 6 months old" maxlength="60" />
+                  </div>
+                  <div class="form-group">
+                    <label for="ai-original">Original Price (₹)</label>
+                    <input type="number" id="ai-original" placeholder="If known" min="1" max="10000000" />
+                  </div>
+                </div>
+
+                <div class="ai-form-row">
+                  <div class="form-group">
+                    <label for="ai-price">Target Selling Price (₹)</label>
+                    <input type="number" id="ai-price" placeholder="If preferred" min="1" max="10000000" />
+                  </div>
+                  <div class="form-group">
+                    <label for="ai-details">Extra Notes / Defects</label>
+                    <input type="text" id="ai-details" placeholder="Box included, minor scratch…" maxlength="400" />
+                  </div>
+                </div>
+                <span class="char-count" id="ai-details-char" style="margin-top:-0.5rem;margin-bottom:0.85rem;">0 / 400</span>
               </div>
 
               <div class="ai-status-banner hidden" id="ai-status-banner" role="status" aria-live="polite"></div>
 
-              <button type="button" class="btn btn-primary btn-full" id="ai-generate-btn" onclick="runAiAssistant()">
-                <i data-lucide="sparkles"></i> Generate Suggestion
-              </button>
+              <div class="ai-cta-row">
+                <button type="button" class="btn btn-primary btn-full" id="ai-generate-btn" onclick="runAiAssistant()">
+                  <i data-lucide="sparkles"></i> Analyze with AI
+                </button>
+                <button type="button" class="btn btn-outline hidden" id="ai-retry-btn" onclick="runAiAssistant()">
+                  <i data-lucide="rotate-cw"></i> Retry
+                </button>
+              </div>
             </div>
 
             <div class="ai-result hidden" id="ai-result">
+              <div class="ai-result-top-bar">
+                <span class="ai-draft-pill"><i data-lucide="sparkles"></i> AI Suggested Draft</span>
+                <span class="ai-confidence-pill" id="ai-confidence-badge">Confidence: Medium</span>
+              </div>
+
+              <div class="ai-warnings-box hidden" id="ai-warnings-box" role="alert">
+                <h4><i data-lucide="alert-triangle"></i> Verification &amp; Uncertainty Notes</h4>
+                <ul id="ai-warnings-list"></ul>
+              </div>
+
+              <div class="ai-observations-box hidden" id="ai-observations-box">
+                <span class="ai-label">Visual Observations (Verify Carefully)</span>
+                <div class="ai-obs-grid">
+                  <div><strong>Brand:</strong> <span id="ai-obs-brand">Not clearly identifiable</span></div>
+                  <div><strong>Model:</strong> <span id="ai-obs-model">Not clearly identifiable</span></div>
+                </div>
+                <div class="ai-obs-list-wrap hidden" id="ai-obs-features-wrap">
+                  <strong>Observed Features:</strong>
+                  <ul id="ai-obs-features-list"></ul>
+                </div>
+                <div class="ai-obs-list-wrap hidden" id="ai-obs-issues-wrap">
+                  <strong>Visible Wear / Issues:</strong>
+                  <ul id="ai-obs-issues-list"></ul>
+                </div>
+              </div>
+
               <div class="ai-price-suggestion">
-                <span class="ai-label">Estimated Price Range</span>
+                <span class="ai-label">Estimated Second-Hand Price Range</span>
                 <span class="ai-price" id="ai-suggested-price">₹0</span>
                 <span class="ai-discount" id="ai-discount-pct"></span>
+                <span class="ai-orig-est" id="ai-original-est-text"></span>
                 <p class="ai-reasoning hidden" id="ai-reasoning-text"></p>
-                <div class="ai-price-edit">
-                  <label for="ai-suggested-price-input">Asking price to apply (₹, editable)</label>
-                  <input type="number" id="ai-suggested-price-input" min="1" max="10000000" />
+                <div class="ai-form-row" style="width:100%;margin-top:0.55rem;">
+                  <div class="ai-price-edit" style="margin-top:0;">
+                    <label for="ai-suggested-price-input">Selling price to apply (₹)</label>
+                    <input type="number" id="ai-suggested-price-input" min="1" max="10000000" placeholder="Enter price" />
+                  </div>
+                  <div class="ai-price-edit" style="margin-top:0;">
+                    <label for="ai-original-estimate-input">Original price est. (₹)</label>
+                    <input type="number" id="ai-original-estimate-input" min="1" max="10000000" placeholder="If known" />
+                  </div>
                 </div>
                 <p class="ai-estimate-note" id="ai-estimate-note">
                   <i data-lucide="info"></i>
-                  <span>Estimate only based on your inputs — not a verified market price.</span>
+                  <span>Estimate only — not verified market prices or authenticity checks.</span>
                 </p>
               </div>
+
+              <div class="ai-editable-fields">
+                <div class="form-group">
+                  <label class="ai-label" for="ai-result-title">Suggested Product Title (Editable)</label>
+                  <input type="text" id="ai-result-title" maxlength="80" />
+                </div>
+                <div class="ai-form-row">
+                  <div class="form-group">
+                    <label class="ai-label" for="ai-result-category">Suggested Category</label>
+                    <select id="ai-result-category">
+                      <option>Books</option>
+                      <option>Electronics</option>
+                      <option>Stationery</option>
+                      <option>Furniture</option>
+                      <option>Sports</option>
+                      <option>Hostel Essentials</option>
+                      <option>Clothing</option>
+                      <option>Other</option>
+                    </select>
+                  </div>
+                  <div class="form-group">
+                    <label class="ai-label" for="ai-result-condition">Estimated Condition</label>
+                    <select id="ai-result-condition">
+                      <option>New</option>
+                      <option>Like New</option>
+                      <option>Good</option>
+                      <option>Used</option>
+                    </select>
+                  </div>
+                </div>
+              </div>
+
               <div class="ai-desc-box">
                 <label class="ai-label" for="ai-description-text">Suggested Description (Editable)</label>
                 <textarea id="ai-description-text" rows="4" maxlength="500" placeholder="Review and edit description before applying…"></textarea>
                 <span class="char-count" id="ai-desc-char">0 / 500</span>
               </div>
+
+              <div class="ai-tags-box">
+                <label class="ai-label" for="ai-tags-input">Search Keywords / Tags (Editable)</label>
+                <input type="text" id="ai-tags-input" maxlength="160" placeholder="e.g. calculator, casio, scientific" />
+                <label class="ai-tags-toggle" for="ai-append-tags">
+                  <input type="checkbox" id="ai-append-tags" checked />
+                  <span>Append tags cleanly to listing description when applying</span>
+                </label>
+              </div>
+
+              <p class="ai-review-callout">
+                <i data-lucide="shield-alert"></i>
+                <span>AI suggestions are estimates. Review and confirm all details before publishing.</span>
+              </p>
+
               <button type="button" class="btn btn-outline btn-full" onclick="useAiSuggestion()">
                 <i data-lucide="copy"></i> Use this suggestion
               </button>
@@ -667,10 +892,10 @@
             <div class="ai-tips">
               <h4><i data-lucide="lightbulb"></i> <span id="ai-tips-heading">Selling Tips</span></h4>
               <ul id="ai-tips-list">
-                <li>Add clear photos in good lighting</li>
-                <li>Mention edition and author for books</li>
-                <li>Include accessories in the listing</li>
-                <li>Price 10–20% lower than market rate</li>
+                <li>Add 1–5 clear photos from multiple angles in good lighting</li>
+                <li>Include brand labels, model stickers, and any accessories</li>
+                <li>Show any scratches or wear honestly so buyers trust you</li>
+                <li>Review and edit every AI suggestion before publishing</li>
                 <li>Choose a convenient campus pickup spot</li>
               </ul>
             </div>
@@ -735,7 +960,56 @@
             <div class="chat-active-view hidden" id="chat-active-view">
               <div class="chat-header" id="chat-header"></div>
               <div class="chat-status-banner hidden" id="chat-status-banner"></div>
+              <div class="chat-safety-banner hidden" id="chat-safety-banner" role="alert"></div>
               <div class="chat-messages" id="chat-messages" aria-live="polite"></div>
+
+              <!-- Phase 6: Conversation-Scoped Gemini Chat Assistant (never sends automatically) -->
+              <div class="chat-ai-panel" id="chat-ai-panel">
+                <div class="chat-ai-bar">
+                  <button
+                    type="button"
+                    class="chat-ai-toggle-btn"
+                    id="chat-ai-toggle-btn"
+                    onclick="toggleChatAiPanel()"
+                    aria-expanded="false"
+                    aria-controls="chat-ai-body"
+                  >
+                    <i data-lucide="sparkles"></i>
+                    <span>AI Assistant</span>
+                  </button>
+                  <div class="chat-ai-quick-actions" id="chat-ai-actions">
+                    <button type="button" class="chat-ai-action-btn" data-chat-action="suggest_reply" onclick="runChatAssistant('suggest_reply')">
+                      Suggest Reply
+                    </button>
+                    <button type="button" class="chat-ai-action-btn" data-chat-action="negotiation" onclick="runChatAssistant('negotiation')">
+                      Negotiation Help
+                    </button>
+                    <button type="button" class="chat-ai-action-btn" id="chat-ai-questions-btn" data-chat-action="buyer_questions" onclick="runChatAssistant('buyer_questions')">
+                      <span id="chat-ai-role-btn-label">Buyer Questions</span>
+                    </button>
+                    <button type="button" class="chat-ai-action-btn" id="chat-ai-improve-btn" data-chat-action="improve_message" onclick="runChatAssistant('improve_message')">
+                      Improve Message
+                    </button>
+                    <button type="button" class="chat-ai-action-btn" id="chat-ai-summary-btn" data-chat-action="summarize" onclick="runChatAssistant('summarize')">
+                      Summarize Chat
+                    </button>
+                  </div>
+                </div>
+
+                <div class="chat-ai-body hidden" id="chat-ai-body">
+                  <div class="chat-ai-status hidden" id="chat-ai-status" role="status"></div>
+                  <div class="chat-draft-confirm hidden" id="chat-draft-confirm">
+                    <span>Your message box already has a draft. How should we apply this suggestion?</span>
+                    <div class="chat-draft-confirm-actions">
+                      <button type="button" class="btn btn-primary btn-xs" onclick="confirmChatDraftOverwrite('replace')">Replace</button>
+                      <button type="button" class="btn btn-outline btn-xs" onclick="confirmChatDraftOverwrite('append')">Append</button>
+                      <button type="button" class="btn-link" onclick="confirmChatDraftOverwrite('cancel')">Cancel</button>
+                    </div>
+                  </div>
+                  <div class="chat-ai-results" id="chat-ai-results"></div>
+                </div>
+              </div>
+
               <form class="chat-composer" id="chat-composer" onsubmit="handleSendMessage(event)">
                 <input
                   type="text"

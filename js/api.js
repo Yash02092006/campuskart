@@ -798,7 +798,9 @@ async function generateListingAi(payload = {}) {
         condition:     payload.condition || "",
         price:         payload.price ?? null,
         originalPrice: payload.originalPrice ?? null,
+        age:           payload.age || "",
         details:       payload.details || "",
+        images:        Array.isArray(payload.images) ? payload.images : [],
       },
     });
 
@@ -860,8 +862,10 @@ async function generateListingAi(payload = {}) {
     if (
       !data ||
       typeof data.description !== "string" ||
-      !Number.isFinite(Number(data.suggestedPriceMin)) ||
-      !Number.isFinite(Number(data.suggestedPriceMax))
+      typeof data.title !== "string" ||
+      typeof data.category !== "string" ||
+      (data.suggestedPriceMin !== null && !Number.isFinite(Number(data.suggestedPriceMin))) ||
+      (data.suggestedPriceMax !== null && !Number.isFinite(Number(data.suggestedPriceMax)))
     ) {
       return {
         ok:       false,
@@ -878,6 +882,208 @@ async function generateListingAi(payload = {}) {
       fallback: true,
       code:     "AI_UNAVAILABLE",
       error:    "Could not reach the Gemini AI service.",
+    };
+  }
+}
+
+function _normalizeAiListing(raw) {
+  if (!raw || typeof raw !== "object") return null;
+  const imagePaths = Array.isArray(raw.imagePaths) ? raw.imagePaths : [];
+  const imageUrls = Array.isArray(raw.imageUrls) && raw.imageUrls.length
+    ? raw.imageUrls
+    : _publicImageUrls(imagePaths);
+  return {
+    id: String(raw.id || ""),
+    sellerId: String(raw.sellerId || ""),
+    sellerName: raw.sellerName || "Campus Student",
+    campus: raw.campus || "LPU Campus",
+    title: raw.title || "CampusKart Listing",
+    description: raw.description || "",
+    category: raw.category || "Other",
+    condition: raw.condition || "Good",
+    pickupLocation: raw.pickupLocation || "Campus Pickup",
+    price: Number(raw.price || 0),
+    originalPrice: raw.originalPrice != null ? Number(raw.originalPrice) : null,
+    imagePaths,
+    imageUrls,
+    image: imageUrls[0] || "",
+    status: raw.status || "ACTIVE",
+    createdAt: raw.createdAt || null,
+    matchLabel: raw.matchLabel || "",
+    reason: raw.reason || "",
+  };
+}
+
+async function _readEdgeInvokeFailure(error, payload) {
+  let body = (payload && typeof payload === "object") ? payload : null;
+  let status = 0;
+
+  if (error && error.context && typeof error.context.status === "number") {
+    status = error.context.status;
+  }
+  if (!body && error && error.context && typeof error.context.clone === "function") {
+    try {
+      body = await error.context.clone().json();
+    } catch (_) {
+      body = null;
+    }
+  }
+
+  const code = (body && typeof body.code === "string") ? body.code : "";
+  const msg = (body && typeof body.error === "string")
+    ? body.error
+    : (error && error.message && !String(error.message).includes("non-2xx"))
+      ? String(error.message)
+      : "AI service is currently unavailable.";
+
+  return {
+    error: msg,
+    code,
+    status,
+    authRequired: status === 401 || code === "UNAUTHORIZED" || code === "ACCOUNT_SUSPENDED",
+    forbidden: status === 403 || code === "FORBIDDEN",
+    validationError: status === 400 || code === "VALIDATION_ERROR" || code === "LISTING_CLOSED",
+    quotaExceeded: status === 429 || code === "GEMINI_QUOTA_EXCEEDED" || code === "RATE_LIMIT_EXCEEDED",
+    unavailable: status === 404 || status === 502 || status === 503 || status === 0,
+  };
+}
+
+async function askShoppingAssistant({ query, campus = "", budgetMin = null, budgetMax = null } = {}) {
+  const client = _client();
+  if (!_isLive() || !client) {
+    return { data: null, error: "Supabase connection is unavailable.", unavailable: true };
+  }
+
+  try {
+    const { data: sessionData } = await client.auth.getSession();
+    if (!sessionData?.session?.access_token) {
+      return {
+        data: null,
+        error: "Log in to unlock Gemini AI shopping insights. Showing database comparison below.",
+        authRequired: true,
+      };
+    }
+
+    const cfg = window.APP_CONFIG || {};
+    const fnName = cfg.SHOPPING_FUNCTION_NAME || "shopping-assistant";
+    const { data, error } = await client.functions.invoke(fnName, {
+      body: {
+        query: String(query || "").trim(),
+        campus: String(campus || "").trim(),
+        budgetMin: budgetMin !== null && budgetMin !== "" ? Number(budgetMin) : null,
+        budgetMax: budgetMax !== null && budgetMax !== "" ? Number(budgetMax) : null,
+      },
+    });
+
+    if (error || (data && data.error)) {
+      const fail = await _readEdgeInvokeFailure(error, data);
+      return { data: null, ...fail };
+    }
+
+    const comparisonMap = {};
+    if (Array.isArray(data?.comparisons)) {
+      data.comparisons.forEach((entry) => {
+        if (entry && entry.listingId && entry.note) {
+          comparisonMap[String(entry.listingId)] = String(entry.note);
+        }
+      });
+    }
+
+    const cheapestRaw = data?.cheapest && data.cheapest.listing ? data.cheapest.listing : data?.cheapest;
+    const bestValueRaw = data?.bestValue && data.bestValue.listing ? data.bestValue.listing : data?.bestValue;
+    const matchesList = Array.isArray(data?.matches)
+      ? data.matches.map((m) => {
+          const item = _normalizeAiListing(m);
+          if (item && comparisonMap[item.id] && !item.reason) {
+            item.reason = comparisonMap[item.id];
+          }
+          return item;
+        }).filter(Boolean)
+      : [];
+
+    const noMatches = matchesList.length === 0;
+    const normalized = {
+      source: data?.source || "gemini",
+      model: data?.model || "",
+      parsed: data?.extractedIntent || data?.parsed || {},
+      noMatches,
+      sameTopPick: Boolean(data?.sameAsCheapest ?? data?.sameTopPick),
+      emptyMessage: noMatches
+        ? (data?.summary || "No matching products are currently available on CampusKart.")
+        : null,
+      cheapest: _normalizeAiListing(cheapestRaw),
+      cheapestReason: (data?.cheapest && data.cheapest.reason) || data?.cheapestReason || "",
+      bestValue: _normalizeAiListing(bestValueRaw),
+      bestValueReason: (data?.bestValue && data.bestValue.reason) || data?.bestValueReason || "",
+      comparisonSummary: noMatches ? "" : (data?.summary || data?.comparisonSummary || ""),
+      advice: data?.disclaimer || data?.advice || "",
+      matches: matchesList,
+      overBudgetAlternatives: Array.isArray(data?.overBudgetAlternatives)
+        ? data.overBudgetAlternatives.map(_normalizeAiListing).filter(Boolean)
+        : [],
+    };
+    return { data: normalized, error: null };
+  } catch (err) {
+    console.warn("askShoppingAssistant fallback:", err?.message || err);
+    return {
+      data: null,
+      error: "Could not reach Gemini Shopping Assistant right now.",
+      unavailable: true,
+    };
+  }
+}
+
+async function askChatAssistant({ conversationId, action, draft = "" } = {}) {
+  const client = _client();
+  if (!_isLive() || !client) {
+    return { data: null, error: "Supabase connection is unavailable.", unavailable: true };
+  }
+
+  try {
+    const { data: sessionData } = await client.auth.getSession();
+    if (!sessionData?.session?.access_token) {
+      return {
+        data: null,
+        error: "Please log in to use the AI Chat Assistant.",
+        authRequired: true,
+      };
+    }
+
+    const cfg = window.APP_CONFIG || {};
+    const fnName = cfg.CHAT_FUNCTION_NAME || "chat-assistant";
+    const { data, error } = await client.functions.invoke(fnName, {
+      body: {
+        conversationId: String(conversationId || "").trim(),
+        action: String(action || "suggest_reply").trim(),
+        draft: String(draft || "").trim(),
+      },
+    });
+
+    if (error || (data && data.error)) {
+      const fail = await _readEdgeInvokeFailure(error, data);
+      return { data: null, ...fail };
+    }
+
+    return {
+      data: {
+        action: data?.action || action,
+        callerRole: data?.callerRole || "buyer",
+        listingStatus: data?.listingStatus || "ACTIVE",
+        suggestions: Array.isArray(data?.suggestions) ? data.suggestions : [],
+        summary: data?.summary || null,
+        safetyHints: Array.isArray(data?.safetyHints) ? data.safetyHints : [],
+        disclaimer: data?.disclaimer || "AI suggestions only — review before sending.",
+        model: data?.model || "",
+        source: data?.source || "gemini",
+      },
+      error: null,
+    };
+  } catch (err) {
+    console.warn("askChatAssistant error:", err?.message || err);
+    return {
+      data: null,
+      error: "AI Chat Assistant is temporarily unavailable. You can continue chatting normally.",
+      unavailable: true,
     };
   }
 }
@@ -906,4 +1112,6 @@ window.API = {
   markConversationRead,
   subscribeToChatRealtime,
   generateListingAi,
+  askShoppingAssistant,
+  askChatAssistant,
 };

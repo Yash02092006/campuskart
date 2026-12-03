@@ -308,6 +308,7 @@ let wishlistItems     = [];
 let wishlistIds       = [];
 let conversations     = [];
 let activeConvId      = null;
+let activeChatMessages = [];
 let realtimeCleanup   = null;
 
 let activeFilters = {
@@ -323,8 +324,8 @@ let activeFilters = {
 
 /* Search Autocomplete State */
 const _searchState = {
-  desktop: { timer: null, activeIndex: -1, items: [], query: "" },
-  mobile:  { timer: null, activeIndex: -1, items: [], query: "" },
+  desktop: { timer: null, activeIndex: -1, items: [], query: "", seq: 0 },
+  mobile:  { timer: null, activeIndex: -1, items: [], query: "", seq: 0 },
 };
 
 /* ─────────────────────────────────────
@@ -628,6 +629,11 @@ function closeSearchSuggestions(mode) {
   const targets = mode ? [mode] : ["desktop", "mobile"];
   targets.forEach((m) => {
     const { input, panel } = _getSearchDom(m);
+    if (_searchState[m].timer) {
+      clearTimeout(_searchState[m].timer);
+      _searchState[m].timer = null;
+    }
+    _searchState[m].seq += 1;
     _searchState[m].activeIndex = -1;
     if (panel) {
       panel.classList.add("hidden");
@@ -675,6 +681,8 @@ async function runAutocomplete(mode, rawQuery) {
     return;
   }
 
+  const requestSeq = ++_searchState[mode].seq;
+
   let sourceList = products;
   if (window.API && window.API.isLive()) {
     const liveRes = await window.API.searchLiveProducts(trimmed, selectedCampusId);
@@ -685,8 +693,8 @@ async function runAutocomplete(mode, rawQuery) {
     sourceList = products.filter((p) => (p.campus || "lpu") === selectedCampusId);
   }
 
-  // Ensure the input hasn't changed since async fetch started
-  if (_normalizeSearchText(input.value) !== trimmed) return;
+  // Ensure the dropdown was not dismissed or superseded while awaiting async search
+  if (requestSeq !== _searchState[mode].seq || _normalizeSearchText(input.value) !== trimmed) return;
 
   const ranked = searchProductList(trimmed, sourceList);
   const top = ranked.slice(0, 6);
@@ -922,9 +930,43 @@ function renderRecentlyViewed() {
 }
 
 /* ─────────────────────────────────────
-   NAVIGATION
+   NAVIGATION & HASH ROUTE PERSISTENCE
 ───────────────────────────────────── */
-function navigate(page) {
+const APP_PAGES = new Set(["home", "explore", "product", "sell", "wishlist", "inbox", "profile"]);
+
+function _parseAppRouteFromHash() {
+  const raw = (window.location.hash || "").replace(/^#\/?/, "").trim();
+  // Ignore Supabase OAuth / recovery callback fragments containing '=' (e.g. access_token=...)
+  if (!raw || raw.includes("=")) return { page: "home", productId: null };
+
+  if (raw.startsWith("product/")) {
+    const id = decodeURIComponent(raw.slice("product/".length).split("?")[0] || "").trim();
+    if (id) return { page: "product", productId: id };
+  }
+
+  const pageName = raw.split("/")[0].toLowerCase();
+  if (APP_PAGES.has(pageName) && pageName !== "product") {
+    return { page: pageName, productId: null };
+  }
+  return { page: "home", productId: null };
+}
+
+function _syncRouteHash(page, options = {}) {
+  if (options.skipHistory) return;
+  const targetHash = (page === "product" && currentProduct && currentProduct.id)
+    ? `#product/${encodeURIComponent(currentProduct.id)}`
+    : `#${page}`;
+  if (window.location.hash === targetHash) return;
+  try {
+    if (options.replace) {
+      window.history.replaceState({ page, productId: currentProduct ? currentProduct.id : null }, "", targetHash);
+    } else {
+      window.history.pushState({ page, productId: currentProduct ? currentProduct.id : null }, "", targetHash);
+    }
+  } catch {}
+}
+
+function navigate(page, options = {}) {
   closeSearchSuggestions();
   previousPage = currentPage;
   document.querySelectorAll(".page").forEach((p) => p.classList.remove("active"));
@@ -938,6 +980,8 @@ function navigate(page) {
     target.classList.add("active");
     window.scrollTo({ top: 0, behavior: "smooth" });
   }
+
+  _syncRouteHash(page, options);
 
   if (page === "home")     renderHome();
   if (page === "explore")  renderExplore();
@@ -1228,21 +1272,23 @@ function renderHome() {
 
   renderRecentlyViewed();
 
+  const featuredSection   = document.getElementById("featured-section");
   const featuredContainer = document.getElementById("featured-products");
   const featuredEmpty     = document.getElementById("featured-empty");
-  if (featuredContainer) {
-    const featured = campusProducts.filter((p) => p.featured).slice(0, 4);
-    renderProducts(featuredContainer, featured);
-    if (featuredEmpty) featuredEmpty.classList.toggle("hidden", featured.length > 0);
-  }
+  const recentContainer   = document.getElementById("recent-products");
+  const recentEmpty       = document.getElementById("recent-empty");
 
-  const recentContainer = document.getElementById("recent-products");
-  const recentEmpty     = document.getElementById("recent-empty");
-  if (recentContainer) {
-    const recent = [...campusProducts].sort((a, b) => b.createdAt - a.createdAt).slice(0, 4);
-    renderProducts(recentContainer, recent);
-    if (recentEmpty) recentEmpty.classList.toggle("hidden", recent.length > 0);
+  const featured = campusProducts.filter((p) => p.featured).slice(0, 4);
+  const recent   = [...campusProducts].sort((a, b) => b.createdAt - a.createdAt).slice(0, 8);
+
+  if (featuredSection) {
+    featuredSection.classList.toggle("hidden", featured.length === 0);
   }
+  if (featuredContainer) renderProducts(featuredContainer, featured);
+  if (featuredEmpty)     featuredEmpty.classList.add("hidden");
+
+  if (recentContainer) renderProducts(recentContainer, recent);
+  if (recentEmpty)     recentEmpty.classList.toggle("hidden", recent.length > 0);
 
   safeCreateIcons();
 }
@@ -1480,7 +1526,7 @@ function toggleFilterSidebar() {
 /* ─────────────────────────────────────
    PRODUCT DETAIL & OPTIONAL CALLING
 ───────────────────────────────────── */
-async function openProduct(productId, fallbackObj = null) {
+async function openProduct(productId, fallbackObj = null, options = {}) {
   let product = products.find((p) => p.id === productId) ||
                 wishlistItems.find((p) => p.id === productId) ||
                 myListings.find((p) => p.id === productId) ||
@@ -1493,6 +1539,7 @@ async function openProduct(productId, fallbackObj = null) {
 
   if (!product) {
     showToast("Product not found.", "error");
+    if (options.fallbackHome) navigate("home", { replace: true });
     return;
   }
 
@@ -1500,7 +1547,7 @@ async function openProduct(productId, fallbackObj = null) {
   if (!product.status || product.status === "ACTIVE") {
     recordRecentlyViewed(product);
   }
-  navigate("product");
+  navigate("product", options);
   await renderProductDetail(product);
 }
 
@@ -1537,12 +1584,39 @@ async function renderProductDetail(product) {
   grid.className = "product-detail-grid";
 
   const imageWrap = document.createElement("div");
+  imageWrap.className = "product-detail-gallery";
+
+  const galleryUrls = (Array.isArray(product.imageUrls) && product.imageUrls.length > 0)
+    ? product.imageUrls
+    : [product.image || CATEGORY_FALLBACKS[product.category] || CATEGORY_FALLBACKS.Other];
+
   const img = document.createElement("img");
+  img.id = "product-detail-main-img";
   img.className = "product-detail-image";
-  img.src = product.image || CATEGORY_FALLBACKS[product.category] || CATEGORY_FALLBACKS.Other;
+  img.src = galleryUrls[0];
   img.alt = product.title;
   img.onerror = function () { imgFallback(this, product.category); };
   imageWrap.appendChild(img);
+
+  if (galleryUrls.length > 1) {
+    const thumbsRow = document.createElement("div");
+    thumbsRow.className = "product-detail-thumbs";
+    galleryUrls.forEach((url, idx) => {
+      const thumbBtn = document.createElement("button");
+      thumbBtn.type = "button";
+      thumbBtn.className = `product-detail-thumb-btn ${idx === 0 ? "active" : ""}`;
+      thumbBtn.setAttribute("aria-label", `View image ${idx + 1} of ${galleryUrls.length}`);
+      thumbBtn.innerHTML = `<img src="${esc(url)}" alt="${esc(product.title)} thumbnail ${idx + 1}" onerror="imgFallback(this,'${esc(product.category)}')" />`;
+      thumbBtn.onclick = () => {
+        img.src = url;
+        thumbsRow.querySelectorAll(".product-detail-thumb-btn").forEach((b, bIdx) => {
+          b.classList.toggle("active", bIdx === idx);
+        });
+      };
+      thumbsRow.appendChild(thumbBtn);
+    });
+    imageWrap.appendChild(thumbsRow);
+  }
 
   const info = document.createElement("div");
   info.className = "product-detail-info";
@@ -1769,8 +1843,14 @@ function closeModal(modalId) {
 }
 
 /* ─────────────────────────────────────
-   SELL PAGE
+   SELL PAGE & MULTI-IMAGE UPLOAD
 ───────────────────────────────────── */
+const MAX_SELL_IMAGES = 5;
+const ALLOWED_IMAGE_MIME = new Set(["image/jpeg", "image/png", "image/webp"]);
+const ALLOWED_IMAGE_EXT = new Set(["jpg", "jpeg", "png", "webp"]);
+let _sellImages = [];
+let _replacingImageIndex = null;
+
 function prepareSellPage() {
   populateCampusSelectors();
   const user     = window.AUTH && window.AUTH.getCurrentUser();
@@ -1778,48 +1858,396 @@ function prepareSellPage() {
   const campusEl = document.getElementById("f-campus");
   if (sellerEl) sellerEl.value = user ? user.name : "Sign in required to publish";
   if (campusEl && user && user.campus) campusEl.value = user.campus;
+  _syncSellImageUIs();
+}
+
+function _isSupportedImageFile(file) {
+  if (!file) return false;
+  const mime = (file.type || "").toLowerCase() === "image/jpg" ? "image/jpeg" : (file.type || "").toLowerCase();
+  const ext  = ((file.name || "").split(".").pop() || "").toLowerCase();
+  if (mime) return ALLOWED_IMAGE_MIME.has(mime);
+  return ALLOWED_IMAGE_EXT.has(ext);
+}
+
+function _prepareImageRecord(file) {
+  return new Promise((resolve, reject) => {
+    if (!_isSupportedImageFile(file)) {
+      reject(new Error(`"${file.name}" is not a supported format. Use JPG, JPEG, PNG, or WEBP.`));
+      return;
+    }
+    const maxBytes = ((window.APP_CONFIG && window.APP_CONFIG.MAX_IMAGE_MB) || 5) * 1024 * 1024;
+    if (file.size <= 0 || file.size > maxBytes) {
+      reject(new Error(`"${file.name}" exceeds the ${ (window.APP_CONFIG && window.APP_CONFIG.MAX_IMAGE_MB) || 5 } MB limit.`));
+      return;
+    }
+
+    const objectUrl = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      try {
+        const maxEdge = 1024;
+        let width  = img.naturalWidth || img.width;
+        let height = img.naturalHeight || img.height;
+        if (!width || !height) {
+          URL.revokeObjectURL(objectUrl);
+          reject(new Error(`"${file.name}" appears to be corrupted.`));
+          return;
+        }
+        if (width > maxEdge || height > maxEdge) {
+          const scale = Math.min(maxEdge / width, maxEdge / height);
+          width  = Math.max(1, Math.round(width * scale));
+          height = Math.max(1, Math.round(height * scale));
+        }
+
+        const canvas = document.createElement("canvas");
+        canvas.width  = width;
+        canvas.height = height;
+        const ctx = canvas.getContext("2d");
+        if (!ctx) {
+          URL.revokeObjectURL(objectUrl);
+          reject(new Error("Browser image processor is unavailable."));
+          return;
+        }
+        // Paint white background for transparent PNGs/WEBPs before JPEG compression.
+        ctx.fillStyle = "#ffffff";
+        ctx.fillRect(0, 0, width, height);
+        ctx.drawImage(img, 0, 0, width, height);
+
+        const dataUrl = canvas.toDataURL("image/jpeg", 0.82);
+        const commaIdx = dataUrl.indexOf(",");
+        const base64 = commaIdx >= 0 ? dataUrl.slice(commaIdx + 1) : "";
+        if (!base64) {
+          URL.revokeObjectURL(objectUrl);
+          reject(new Error(`Could not compress "${file.name}".`));
+          return;
+        }
+
+        resolve({
+          id:         (crypto && crypto.randomUUID) ? crypto.randomUUID() : `${Date.now()}-${Math.random()}`,
+          file,
+          previewUrl: objectUrl,
+          aiMimeType: "image/jpeg",
+          aiBase64:   base64,
+        });
+      } catch {
+        URL.revokeObjectURL(objectUrl);
+        reject(new Error(`Could not process "${file.name}". It may be corrupted.`));
+      }
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(objectUrl);
+      reject(new Error(`Could not read "${file.name}". It may be corrupted or an invalid image.`));
+    };
+    img.src = objectUrl;
+  });
+}
+
+function _setImageProgressText(message) {
+  const el = document.getElementById("ai-image-progress");
+  if (!el) return;
+  el.textContent = message || "";
+  el.classList.toggle("hidden", !message);
+}
+
+function _renderThumbGrid(gridId, placeholderId, compact) {
+  const grid = document.getElementById(gridId);
+  const placeholder = document.getElementById(placeholderId);
+  if (!grid || !placeholder) return;
+
+  const hasImages = _sellImages.length > 0;
+  placeholder.classList.toggle("hidden", hasImages);
+  grid.classList.toggle("hidden", !hasImages);
+
+  if (!hasImages) {
+    grid.innerHTML = "";
+    return;
+  }
+
+  grid.innerHTML = "";
+  _sellImages.forEach((item, idx) => {
+    const card = document.createElement("div");
+    card.className = "preview-thumb-card";
+    card.innerHTML = `
+      <img src="${esc(item.previewUrl)}" alt="Listing photo ${idx + 1}" />
+      ${idx === 0 ? `<span class="preview-thumb-badge">Cover</span>` : `<span class="preview-thumb-badge">${idx + 1}</span>`}
+      <div class="preview-thumb-controls">
+        <button type="button" class="preview-thumb-btn" title="Replace photo" aria-label="Replace photo ${idx + 1}" onclick="event.stopPropagation(); startReplaceSellImage(${idx})">
+          <i data-lucide="refresh-cw"></i>
+        </button>
+        <button type="button" class="preview-thumb-btn remove" title="Remove photo" aria-label="Remove photo ${idx + 1}" onclick="event.stopPropagation(); removeSellImageAt(${idx})">
+          <i data-lucide="x"></i>
+        </button>
+      </div>
+    `;
+    grid.appendChild(card);
+  });
+}
+
+function _syncSellImageUIs() {
+  const count = _sellImages.length;
+  const sellCountEl = document.getElementById("sell-images-count");
+  const aiCountEl   = document.getElementById("ai-images-count");
+  const actionsEl   = document.getElementById("sell-image-actions");
+  const addMoreBtn  = document.getElementById("sell-add-more-btn");
+  const aiClearBtn  = document.getElementById("ai-clear-images-btn");
+
+  if (sellCountEl) sellCountEl.textContent = `(${count} / ${MAX_SELL_IMAGES})`;
+  if (aiCountEl)   aiCountEl.textContent = `${count} / ${MAX_SELL_IMAGES}`;
+  if (actionsEl)   actionsEl.classList.toggle("hidden", count === 0);
+  if (addMoreBtn)  addMoreBtn.disabled = count >= MAX_SELL_IMAGES;
+  if (aiClearBtn)  aiClearBtn.classList.toggle("hidden", count === 0);
+
+  _renderThumbGrid("sell-image-grid", "upload-placeholder", false);
+  _renderThumbGrid("ai-image-grid", "ai-upload-placeholder", true);
+  safeCreateIcons();
+}
+
+function openSellImagePicker() {
+  if (_sellImages.length >= MAX_SELL_IMAGES) {
+    showToast(`Maximum ${MAX_SELL_IMAGES} images allowed per listing.`, "info");
+    return;
+  }
+  const input = document.getElementById("f-image");
+  if (input) input.click();
+}
+
+function startReplaceSellImage(index) {
+  if (index < 0 || index >= _sellImages.length) return;
+  _replacingImageIndex = index;
+  const input = document.getElementById("f-image-replace");
+  if (input) {
+    input.value = "";
+    input.click();
+  }
+}
+
+function removeSellImageAt(index) {
+  if (index < 0 || index >= _sellImages.length) return;
+  const [removed] = _sellImages.splice(index, 1);
+  if (removed && removed.previewUrl) {
+    try { URL.revokeObjectURL(removed.previewUrl); } catch {}
+  }
+  _setImageProgressText(_sellImages.length > 0 ? `${_sellImages.length} / ${MAX_SELL_IMAGES} photo(s) ready` : "");
+  _syncSellImageUIs();
+}
+
+async function addListingImageFiles(fileList) {
+  const files = Array.from(fileList || []);
+  if (files.length === 0) return;
+
+  const remaining = MAX_SELL_IMAGES - _sellImages.length;
+  if (remaining <= 0) {
+    showToast(`You already have ${MAX_SELL_IMAGES} images selected. Remove or replace one first.`, "error");
+    return;
+  }
+
+  let selectedFiles = files;
+  if (files.length > remaining) {
+    showToast(`Only ${remaining} more image slot${remaining === 1 ? "" : "s"} available (max ${MAX_SELL_IMAGES}). Extra files were skipped.`, "info");
+    selectedFiles = files.slice(0, remaining);
+  }
+
+  _setImageProgressText(`Preparing ${selectedFiles.length} image(s) for preview & AI analysis…`);
+  for (const file of selectedFiles) {
+    try {
+      const record = await _prepareImageRecord(file);
+      _sellImages.push(record);
+    } catch (err) {
+      showToast(err.message || "Could not add image.", "error");
+    }
+  }
+
+  _setImageProgressText(
+    _sellImages.length > 0
+      ? `${_sellImages.length} / ${MAX_SELL_IMAGES} photo(s) compressed & ready for AI`
+      : ""
+  );
+  _syncSellImageUIs();
+}
+
+async function handleListingImagesSelected(event) {
+  const files = event.target && event.target.files;
+  await addListingImageFiles(files);
+  if (event.target) event.target.value = "";
+}
+
+async function handleReplaceImageSelected(event) {
+  const file = event.target && event.target.files && event.target.files[0];
+  const idx = _replacingImageIndex;
+  _replacingImageIndex = null;
+  if (event.target) event.target.value = "";
+  if (!file || idx === null || idx < 0 || idx >= _sellImages.length) return;
+
+  _setImageProgressText("Replacing & compressing photo…");
+  try {
+    const record = await _prepareImageRecord(file);
+    const old = _sellImages[idx];
+    _sellImages[idx] = record;
+    if (old && old.previewUrl) {
+      try { URL.revokeObjectURL(old.previewUrl); } catch {}
+    }
+  } catch (err) {
+    showToast(err.message || "Could not replace image.", "error");
+  }
+
+  _setImageProgressText(
+    _sellImages.length > 0
+      ? `${_sellImages.length} / ${MAX_SELL_IMAGES} photo(s) compressed & ready for AI`
+      : ""
+  );
+  _syncSellImageUIs();
 }
 
 function previewImage(event) {
-  const file = event.target.files && event.target.files[0];
-  if (!file) return;
-
-  if (!["image/jpeg", "image/png", "image/webp"].includes(file.type)) {
-    showToast("Please upload a JPG, PNG, or WEBP image.", "error");
-    event.target.value = "";
-    return;
-  }
-  if (file.size > 5 * 1024 * 1024) {
-    showToast("Image must be smaller than 5 MB.", "error");
-    event.target.value = "";
-    return;
-  }
-
-  const reader = new FileReader();
-  reader.onload = (e) => {
-    const preview     = document.getElementById("image-preview");
-    const placeholder = document.getElementById("upload-placeholder");
-    const clearBtn    = document.getElementById("clear-image-btn");
-    if (preview)     { preview.src = e.target.result; preview.classList.remove("hidden"); }
-    if (placeholder) placeholder.classList.add("hidden");
-    if (clearBtn)    clearBtn.style.display = "inline-flex";
-  };
-  reader.readAsDataURL(file);
+  return handleListingImagesSelected(event);
 }
 
 function clearImage() {
-  const preview     = document.getElementById("image-preview");
-  const placeholder = document.getElementById("upload-placeholder");
-  const clearBtn    = document.getElementById("clear-image-btn");
-  const input       = document.getElementById("f-image");
-  if (preview)     { preview.src = ""; preview.classList.add("hidden"); }
-  if (placeholder) placeholder.classList.remove("hidden");
-  if (clearBtn)    clearBtn.style.display = "none";
-  if (input)       input.value = "";
+  _sellImages.forEach((item) => {
+    if (item && item.previewUrl) {
+      try { URL.revokeObjectURL(item.previewUrl); } catch {}
+    }
+  });
+  _sellImages = [];
+  _replacingImageIndex = null;
+  const input = document.getElementById("f-image");
+  const rep   = document.getElementById("f-image-replace");
+  if (input) input.value = "";
+  if (rep)   rep.value = "";
+  _setImageProgressText("");
+  _syncSellImageUIs();
+}
+
+const SELL_FORM_FIELD_IDS = [
+  "f-title",
+  "f-category",
+  "f-condition",
+  "f-price",
+  "f-original-price",
+  "f-description",
+  "f-campus",
+  "f-pickup",
+];
+
+function _setSellFieldError(fieldId, message) {
+  const inputEl = document.getElementById(fieldId);
+  const errEl   = document.getElementById("err-" + fieldId);
+  if (errEl) {
+    errEl.textContent = message || "";
+    errEl.classList.toggle("hidden", !message);
+  }
+  if (inputEl) {
+    inputEl.classList.toggle("input-invalid", Boolean(message));
+    if (message) inputEl.setAttribute("aria-invalid", "true");
+    else inputEl.removeAttribute("aria-invalid");
+  }
+}
+
+function _clearSellFormErrors() {
+  SELL_FORM_FIELD_IDS.forEach((id) => _setSellFieldError(id, ""));
+}
+
+function _bindSellValidationListeners() {
+  SELL_FORM_FIELD_IDS.forEach((id) => {
+    const el = document.getElementById(id);
+    if (!el) return;
+    const evtName = el.tagName === "SELECT" ? "change" : "input";
+    el.addEventListener(evtName, () => {
+      _setSellFieldError(id, "");
+      if (id === "f-price") _setSellFieldError("f-original-price", "");
+    });
+  });
+}
+
+function _validateSellForm() {
+  _clearSellFormErrors();
+
+  const titleEl   = document.getElementById("f-title");
+  const catEl     = document.getElementById("f-category");
+  const condEl    = document.getElementById("f-condition");
+  const priceEl   = document.getElementById("f-price");
+  const origEl    = document.getElementById("f-original-price");
+  const descEl    = document.getElementById("f-description");
+  const campusEl  = document.getElementById("f-campus");
+  const pickupEl  = document.getElementById("f-pickup");
+
+  const title        = (titleEl?.value || "").trim();
+  const category     = catEl?.value || "";
+  const condition    = condEl?.value || "";
+  const rawPrice     = (priceEl?.value || "").trim();
+  const price        = rawPrice ? Number(rawPrice) : NaN;
+  const rawOriginal  = (origEl?.value || "").trim();
+  const originalNum  = rawOriginal ? Number(rawOriginal) : null;
+  const description  = (descEl?.value || "").trim();
+  const campus       = campusEl?.value || "";
+  const pickup       = pickupEl?.value || "";
+
+  let firstInvalid = null;
+  const flag = (el, id, msg) => {
+    _setSellFieldError(id, msg);
+    if (!firstInvalid && el) firstInvalid = el;
+  };
+
+  if (!title || title.length > 80) {
+    flag(titleEl, "f-title", "Enter a product title (1–80 characters).");
+  }
+  if (!category || !CATEGORIES.some((c) => c.name === category)) {
+    flag(catEl, "f-category", "Select a category.");
+  }
+  if (!condition || !["New", "Like New", "Good", "Used"].includes(condition)) {
+    flag(condEl, "f-condition", "Select the item condition.");
+  }
+  if (!rawPrice || !Number.isFinite(price) || price <= 0 || price > 99999999.99) {
+    flag(priceEl, "f-price", "Enter a valid selling price greater than ₹0.");
+  }
+  if (rawOriginal) {
+    if (!Number.isFinite(originalNum) || originalNum <= 0 || originalNum > 99999999.99) {
+      flag(origEl, "f-original-price", "Enter a valid original price greater than ₹0.");
+    } else if (Number.isFinite(price) && price > 0 && originalNum <= price) {
+      flag(origEl, "f-original-price", "Original price must be higher than selling price (or leave blank).");
+    }
+  }
+  if (!description || description.length > 500) {
+    flag(descEl, "f-description", "Enter a product description (1–500 characters).");
+  }
+  if (!campus) {
+    flag(campusEl, "f-campus", "Choose your campus.");
+  }
+  if (!pickup || !PICKUP_LOCATIONS.includes(pickup)) {
+    flag(pickupEl, "f-pickup", "Select a campus pickup location.");
+  }
+
+  if (firstInvalid) {
+    if (typeof firstInvalid.scrollIntoView === "function") {
+      firstInvalid.scrollIntoView({ behavior: "smooth", block: "center" });
+    }
+    try { firstInvalid.focus({ preventScroll: true }); } catch {}
+    return { valid: false };
+  }
+
+  return {
+    valid: true,
+    values: {
+      title,
+      category,
+      condition,
+      price,
+      originalPrice: originalNum,
+      description,
+      campus,
+      pickupLocation: pickup,
+    },
+  };
 }
 
 async function submitListing(event) {
   event.preventDefault();
+
+  const check = _validateSellForm();
+  if (!check.valid) {
+    showToast("Please fix the highlighted required fields before publishing.", "error");
+    return;
+  }
 
   if (!window.API || !window.API.isLive()) {
     showToast("Publishing requires a live Supabase connection. Configure js/config.js first.", "error");
@@ -1832,29 +2260,17 @@ async function submitListing(event) {
     return;
   }
 
-  const user           = window.AUTH.getCurrentUser();
-  const title          = (document.getElementById("f-title").value || "").trim();
-  const category       = document.getElementById("f-category").value;
-  const condition      = document.getElementById("f-condition").value;
-  const price          = Number(document.getElementById("f-price").value);
-  const originalPrice  = document.getElementById("f-original-price").value;
-  const description    = (document.getElementById("f-description").value || "").trim();
-  const campus         = document.getElementById("f-campus").value || user.campus || "lpu";
-  const pickupLocation = document.getElementById("f-pickup").value;
-  const fileInput      = document.getElementById("f-image");
-
-  if (!title || !category || !condition || !price || !description || !campus || !pickupLocation) {
-    showToast("Please fill in all required fields.", "error");
-    return;
-  }
-  if (price <= 0) {
-    showToast("Selling price must be greater than ₹0.", "error");
-    return;
-  }
-  if (originalPrice && Number(originalPrice) <= price) {
-    showToast("Original price must be higher than selling price.", "error");
-    return;
-  }
+  const user = window.AUTH.getCurrentUser();
+  const {
+    title,
+    category,
+    condition,
+    price,
+    originalPrice,
+    description,
+    campus,
+    pickupLocation,
+  } = check.values;
 
   const submitBtn = document.querySelector("#sell-form button[type='submit']");
   if (submitBtn) {
@@ -1863,38 +2279,47 @@ async function submitListing(event) {
     submitBtn.textContent = "Publishing…";
   }
 
+  const uploadedPaths = [];
   try {
-    let imagePaths = [];
-    const file = fileInput && fileInput.files && fileInput.files[0];
-    if (file) {
-      showToast("Uploading image…", "info", 5000);
-      const uploadRes = await window.API.uploadListingImage(file);
-      if (!uploadRes.ok) throw new Error(uploadRes.error || "Image upload failed.");
-      imagePaths = [uploadRes.data.path];
+    if (_sellImages.length > 0) {
+      for (let i = 0; i < _sellImages.length; i++) {
+        if (submitBtn) {
+          submitBtn.textContent = `Uploading image ${i + 1} of ${_sellImages.length}…`;
+        }
+        const uploadRes = await window.API.uploadListingImage(_sellImages[i].file);
+        if (!uploadRes.ok) throw new Error(uploadRes.error || `Failed to upload image #${i + 1}.`);
+        uploadedPaths.push(uploadRes.data.path);
+      }
     }
+
+    if (submitBtn) submitBtn.textContent = "Saving listing…";
 
     const res = await window.API.createProduct({
       title,
       category,
       condition,
       price,
-      originalPrice: originalPrice ? Number(originalPrice) : null,
+      originalPrice: originalPrice || null,
       description,
-      campus,
+      campus: campus || user.campus || "lpu",
       pickupLocation,
-      imagePaths,
+      imagePaths: uploadedPaths,
     });
     if (!res.ok) throw new Error(res.error || "Could not publish listing.");
 
     showToast("Listing published!", "success");
     document.getElementById("sell-form").reset();
+    _clearSellFormErrors();
     clearImage();
-    const descChar = document.getElementById("desc-char");
-    if (descChar) descChar.textContent = "0 / 500";
+    _updateCharCounter("f-description", "desc-char", 500);
 
     await Promise.all([loadProducts(), loadMyListings()]);
     navigate("explore");
   } catch (err) {
+    // Clean up orphaned storage objects if database insert failed after upload.
+    if (uploadedPaths.length > 0 && window.API && typeof window.API.deleteStorageImages === "function") {
+      try { await window.API.deleteStorageImages(uploadedPaths); } catch {}
+    }
     showToast(err.message || "Failed to publish listing.", "error");
   } finally {
     if (submitBtn) {
@@ -1905,8 +2330,9 @@ async function submitListing(event) {
   }
 }
 
-/* ─── AI Smart Listing Helper (Gemini + Rule-Based Fallback) ─── */
+/* ─── Gemini Vision Smart Listing Creator (with Rule-Based Fallback) ─── */
 let _aiRequestInFlight = false;
+let _aiHasGeneratedOnce = false;
 
 function _updateCharCounter(inputId, counterId, maxLen) {
   const el = document.getElementById(inputId);
@@ -1921,8 +2347,10 @@ function _bindCharCounter(inputId, counterId, maxLen) {
   _updateCharCounter(inputId, counterId, maxLen);
 }
 
-function _setAiStatus(kind, message) {
-  const banner = document.getElementById("ai-status-banner");
+function _setAiStatus(kind, message, showRetry = false) {
+  const banner   = document.getElementById("ai-status-banner");
+  const retryBtn = document.getElementById("ai-retry-btn");
+  if (retryBtn) retryBtn.classList.toggle("hidden", !showRetry);
   if (!banner) return;
 
   banner.className = "ai-status-banner";
@@ -1943,9 +2371,22 @@ function _setAiStatus(kind, message) {
   safeCreateIcons();
 }
 
-function _buildRuleBasedListingSuggestion({ title, category, condition, price, originalPrice, details }) {
-  let minPrice;
-  let maxPrice;
+function _parseTagsText(rawTags) {
+  return String(rawTags || "")
+    .split(/[,#\n]+/)
+    .map((t) => t.trim().toLowerCase())
+    .filter((t) => t.length >= 2)
+    .filter((t, idx, arr) => arr.indexOf(t) === idx)
+    .slice(0, 6);
+}
+
+function _buildRuleBasedListingSuggestion({ title, category, condition, price, originalPrice, age, details, imageCount }) {
+  const safeTitle = title || (imageCount > 0 ? "Marketplace Item" : "Campus Item");
+  const safeCategory = category || "Other";
+  const safeCondition = condition || "Good";
+
+  let minPrice = null;
+  let maxPrice = null;
   let reasoning;
 
   if (originalPrice && originalPrice > 0) {
@@ -1955,15 +2396,15 @@ function _buildRuleBasedListingSuggestion({ title, category, condition, price, o
       Good:       [0.45, 0.58],
       Used:       [0.30, 0.42],
     };
-    const [lo, hi] = bands[condition] || [0.45, 0.58];
+    const [lo, hi] = bands[safeCondition] || [0.45, 0.58];
     minPrice = Math.max(10, Math.round((originalPrice * lo) / 10) * 10);
     maxPrice = Math.max(minPrice, Math.round((originalPrice * hi) / 10) * 10);
-    reasoning = `Estimated from ₹${originalPrice.toLocaleString("en-IN")} original price for "${condition}" condition.`;
+    reasoning = `Estimated from ₹${originalPrice.toLocaleString("en-IN")} original price for "${safeCondition}" condition.`;
   } else if (price && price > 0) {
     minPrice = Math.max(10, Math.round((price * 0.9) / 10) * 10);
     maxPrice = Math.max(minPrice, Math.round((price * 1.05) / 10) * 10);
-    reasoning = `Range centered around your ₹${price.toLocaleString("en-IN")} target price for "${condition}" condition.`;
-  } else {
+    reasoning = `Range centered around your ₹${price.toLocaleString("en-IN")} target price.`;
+  } else if (title && category) {
     const categoryDefaults = {
       Books:               250,
       Electronics:         1500,
@@ -1975,116 +2416,206 @@ function _buildRuleBasedListingSuggestion({ title, category, condition, price, o
       Other:               300,
     };
     const multipliers = { New: 1.25, "Like New": 1.0, Good: 0.75, Used: 0.55 };
-    const base = (categoryDefaults[category] || 300) * (multipliers[condition] || 0.75);
+    const base = (categoryDefaults[safeCategory] || 300) * (multipliers[safeCondition] || 0.75);
     minPrice = Math.max(50, Math.round((base * 0.8) / 10) * 10);
     maxPrice = Math.max(minPrice + 50, Math.round((base * 1.2) / 10) * 10);
-    reasoning = `Rough baseline estimate for ${category} (${condition}). Add original or target price for a closer estimate.`;
+    reasoning = `Rough baseline estimate for ${safeCategory} (${safeCondition}); without Gemini Vision or an original price this range is approximate.`;
+  } else {
+    reasoning = "Without live Gemini Vision analysis or an original price, a reliable estimate could not be generated from photos alone.";
   }
 
   const condTexts = {
     New:        "Brand new, unused condition.",
     "Like New": "Very good condition with minimal signs of use.",
     Good:       "Well-maintained with normal campus use.",
-    Used:       "Used condition with visible wear; please check before buying.",
+    Used:       "Used condition with visible wear; inspect in person before buying.",
   };
 
-  const parts = [`${title} (${category}) in ${condition.toLowerCase()} condition.`];
-  if (condTexts[condition]) parts.push(condTexts[condition]);
+  const parts = [`${safeTitle} (${safeCategory}) in ${safeCondition.toLowerCase()} condition.`];
+  if (condTexts[safeCondition]) parts.push(condTexts[safeCondition]);
+  if (age) parts.push(`Age / usage: ${age}.`);
   if (details) parts.push(details);
   if (originalPrice && originalPrice > 0) {
     parts.push(`Original purchase price noted by seller: ₹${originalPrice.toLocaleString("en-IN")}.`);
   }
   parts.push("Available for campus pickup.");
 
-  const description = parts.join(" ").slice(0, 500);
-  const tipsByCategory = {
-    Books: [
-      "Mention the edition, author, and whether pages have markings.",
-      "Share photos of the cover and table of contents.",
-      "Meet near the library or academic block for quick handover.",
-    ],
-    Electronics: [
-      "Include what comes in the box (charger, cable, case).",
-      "Let buyers test basic functionality during campus pickup.",
-      "State the item's age clearly if known.",
-    ],
-  };
+  const words = `${safeTitle} ${safeCategory}`
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, " ")
+    .split(/\s+/)
+    .filter((w) => w.length >= 3 && !["with", "from", "this", "item"].includes(w));
+  const tags = Array.from(new Set(words)).slice(0, 5);
+
+  const warnings = [];
+  if (imageCount > 0) {
+    warnings.push("Offline/rule-based fallback cannot read uploaded photos — review product name, brand, model, and condition carefully.");
+  }
+  if (minPrice === null) {
+    warnings.push("No pricing estimate available in fallback mode — enter your asking price manually.");
+  }
 
   return {
-    description,
-    suggestedPriceMin: minPrice,
-    suggestedPriceMax: maxPrice,
+    title:                 safeTitle.slice(0, 80),
+    category:              safeCategory,
+    brand:                 null,
+    model:                 null,
+    description:           parts.join(" ").slice(0, 440),
+    condition:             safeCondition,
+    originalPriceEstimate: originalPrice || null,
+    suggestedPriceMin:     minPrice,
+    suggestedPriceMax:     maxPrice,
+    tags,
+    visibleFeatures:       [],
+    visibleIssues:         [],
+    confidence:            "low",
+    warnings,
     reasoning,
-    tips: tipsByCategory[category] || [
-      "Upload clear, well-lit photos of the actual item.",
-      "Note any visible wear or included accessories honestly.",
-      "Choose a convenient daytime campus spot for pickup.",
+    sellerTips: [
+      "Add clear photos from front, back, and close-up label angles.",
+      "Double-check brand, model, and defects before publishing.",
+      "Meet at a busy daytime campus spot for handover.",
     ],
-    disclaimer: "Rule-based estimate only — not a verified market price. Review and edit before publishing.",
-    source: "fallback",
+    disclaimer: "Rule-based fallback estimate — photos were not analyzed by Gemini Vision. Review and edit before publishing.",
+    source:     "fallback",
   };
 }
 
+function _renderObservationList(wrapId, listId, items) {
+  const wrap = document.getElementById(wrapId);
+  const list = document.getElementById(listId);
+  if (!wrap || !list) return;
+  if (!Array.isArray(items) || items.length === 0) {
+    wrap.classList.add("hidden");
+    list.innerHTML = "";
+    return;
+  }
+  wrap.classList.remove("hidden");
+  list.innerHTML = items.map((entry) => `<li>${esc(entry)}</li>`).join("");
+}
+
 function _renderAiSuggestionResult(suggestion, inputs) {
-  const minPrice = Math.round(Number(suggestion.suggestedPriceMin) || 0);
-  const maxPrice = Math.max(minPrice, Math.round(Number(suggestion.suggestedPriceMax) || minPrice));
+  const hasRange =
+    suggestion.suggestedPriceMin !== null &&
+    suggestion.suggestedPriceMax !== null &&
+    Number.isFinite(Number(suggestion.suggestedPriceMin));
+  const minPrice = hasRange ? Math.round(Number(suggestion.suggestedPriceMin)) : null;
+  const maxPrice = hasRange ? Math.max(minPrice, Math.round(Number(suggestion.suggestedPriceMax))) : null;
   const recommendedPrice = inputs.price && inputs.price > 0
     ? inputs.price
-    : Math.round(((minPrice + maxPrice) / 2) / 10) * 10 || minPrice;
+    : (hasRange ? Math.round(((minPrice + maxPrice) / 2) / 10) * 10 || minPrice : null);
 
-  const priceEl = document.getElementById("ai-suggested-price");
-  const discountEl = document.getElementById("ai-discount-pct");
-  const reasoningEl = document.getElementById("ai-reasoning-text");
-  const priceInputEl = document.getElementById("ai-suggested-price-input");
-  const descEl = document.getElementById("ai-description-text");
+  const origEst = suggestion.originalPriceEstimate !== null && Number.isFinite(Number(suggestion.originalPriceEstimate))
+    ? Math.round(Number(suggestion.originalPriceEstimate))
+    : (inputs.originalPrice || null);
+
+  const confidence = ["high", "medium", "low"].includes(suggestion.confidence) ? suggestion.confidence : "low";
+  const confEl = document.getElementById("ai-confidence-badge");
+  if (confEl) {
+    const labelMap = { high: "Confidence: High", medium: "Confidence: Medium", low: "Confidence: Low" };
+    confEl.className = `ai-confidence-pill conf-${confidence}`;
+    confEl.textContent = labelMap[confidence];
+  }
+
+  const warnBox  = document.getElementById("ai-warnings-box");
+  const warnList = document.getElementById("ai-warnings-list");
+  if (warnBox && warnList) {
+    const warnings = Array.isArray(suggestion.warnings) ? suggestion.warnings.filter(Boolean) : [];
+    warnBox.classList.toggle("hidden", warnings.length === 0);
+    warnList.innerHTML = warnings.map((w) => `<li>${esc(w)}</li>`).join("");
+  }
+
+  const obsBox   = document.getElementById("ai-observations-box");
+  const brandEl  = document.getElementById("ai-obs-brand");
+  const modelEl  = document.getElementById("ai-obs-model");
+  if (brandEl) brandEl.textContent = suggestion.brand || "Not clearly identifiable";
+  if (modelEl) modelEl.textContent = suggestion.model || "Not clearly identifiable";
+  _renderObservationList("ai-obs-features-wrap", "ai-obs-features-list", suggestion.visibleFeatures);
+  _renderObservationList("ai-obs-issues-wrap", "ai-obs-issues-list", suggestion.visibleIssues);
+  if (obsBox) {
+    const showObs = Boolean(
+      suggestion.brand ||
+      suggestion.model ||
+      (Array.isArray(suggestion.visibleFeatures) && suggestion.visibleFeatures.length > 0) ||
+      (Array.isArray(suggestion.visibleIssues) && suggestion.visibleIssues.length > 0)
+    );
+    obsBox.classList.toggle("hidden", !showObs);
+  }
+
+  const priceEl        = document.getElementById("ai-suggested-price");
+  const discountEl     = document.getElementById("ai-discount-pct");
+  const origEstTextEl  = document.getElementById("ai-original-est-text");
+  const reasoningEl    = document.getElementById("ai-reasoning-text");
+  const priceInputEl   = document.getElementById("ai-suggested-price-input");
+  const origInputEl    = document.getElementById("ai-original-estimate-input");
+  const resTitleEl     = document.getElementById("ai-result-title");
+  const resCatEl       = document.getElementById("ai-result-category");
+  const resCondEl      = document.getElementById("ai-result-condition");
+  const descEl         = document.getElementById("ai-description-text");
+  const tagsInputEl    = document.getElementById("ai-tags-input");
   const estimateNoteEl = document.getElementById("ai-estimate-note");
-  const tipsListEl = document.getElementById("ai-tips-list");
-  const tipsHeadingEl = document.getElementById("ai-tips-heading");
-  const resultEl = document.getElementById("ai-result");
+  const tipsListEl     = document.getElementById("ai-tips-list");
+  const tipsHeadingEl  = document.getElementById("ai-tips-heading");
+  const resultEl       = document.getElementById("ai-result");
 
   if (priceEl) {
-    priceEl.textContent = minPrice === maxPrice
-      ? `₹${minPrice.toLocaleString("en-IN")}`
-      : `₹${minPrice.toLocaleString("en-IN")} – ₹${maxPrice.toLocaleString("en-IN")}`;
+    if (!hasRange) {
+      priceEl.textContent = "Set manually";
+    } else {
+      priceEl.textContent = minPrice === maxPrice
+        ? `₹${minPrice.toLocaleString("en-IN")}`
+        : `₹${minPrice.toLocaleString("en-IN")} – ₹${maxPrice.toLocaleString("en-IN")}`;
+    }
   }
 
   if (discountEl) {
-    if (inputs.originalPrice && inputs.originalPrice > recommendedPrice) {
-      const pct = Math.round(((inputs.originalPrice - recommendedPrice) / inputs.originalPrice) * 100);
-      discountEl.textContent = `${pct}% below original ₹${inputs.originalPrice.toLocaleString("en-IN")}`;
+    if (origEst && recommendedPrice && origEst > recommendedPrice) {
+      const pct = Math.round(((origEst - recommendedPrice) / origEst) * 100);
+      discountEl.textContent = `${pct}% below est. retail ₹${origEst.toLocaleString("en-IN")}`;
     } else {
       discountEl.textContent = suggestion.source === "gemini"
-        ? "AI-estimated student resale range"
-        : "Rule-based estimated range";
+        ? (hasRange ? "AI-estimated student resale range" : "Pricing uncertain from inputs")
+        : "Rule-based fallback estimate";
     }
+  }
+
+  if (origEstTextEl) {
+    origEstTextEl.textContent = origEst
+      ? `Original price est.: ₹${origEst.toLocaleString("en-IN")} (unverified estimate)`
+      : "Original price: Not reliably identifiable";
   }
 
   if (reasoningEl) {
-    if (suggestion.reasoning) {
-      reasoningEl.textContent = suggestion.reasoning;
-      reasoningEl.classList.remove("hidden");
-    } else {
-      reasoningEl.textContent = "";
-      reasoningEl.classList.add("hidden");
-    }
+    reasoningEl.textContent = suggestion.reasoning || "";
+    reasoningEl.classList.toggle("hidden", !suggestion.reasoning);
   }
 
-  if (priceInputEl) priceInputEl.value = recommendedPrice > 0 ? String(recommendedPrice) : "";
+  if (priceInputEl) priceInputEl.value = recommendedPrice ? String(recommendedPrice) : "";
+  if (origInputEl)  origInputEl.value  = origEst ? String(origEst) : "";
+  if (resTitleEl)   resTitleEl.value   = (suggestion.title || inputs.title || "").slice(0, 80);
+  if (resCatEl && suggestion.category)  resCatEl.value  = suggestion.category;
+  if (resCondEl && suggestion.condition) resCondEl.value = suggestion.condition;
+
   if (descEl) {
     descEl.value = (suggestion.description || "").slice(0, 500);
     _updateCharCounter("ai-description-text", "ai-desc-char", 500);
   }
+
+  if (tagsInputEl) {
+    const tagList = Array.isArray(suggestion.tags) ? suggestion.tags : [];
+    tagsInputEl.value = tagList.join(", ");
+  }
+
   if (estimateNoteEl && suggestion.disclaimer) {
     const span = estimateNoteEl.querySelector("span");
     if (span) span.textContent = suggestion.disclaimer;
   }
 
-  if (tipsListEl && Array.isArray(suggestion.tips) && suggestion.tips.length > 0) {
-    tipsListEl.innerHTML = suggestion.tips.map((tip) => `<li>${esc(tip)}</li>`).join("");
+  const tips = suggestion.sellerTips || suggestion.tips || [];
+  if (tipsListEl && Array.isArray(tips) && tips.length > 0) {
+    tipsListEl.innerHTML = tips.map((tip) => `<li>${esc(tip)}</li>`).join("");
     if (tipsHeadingEl) {
-      tipsHeadingEl.textContent = suggestion.source === "gemini"
-        ? "AI Selling Tips"
-        : "Selling Tips";
+      tipsHeadingEl.textContent = suggestion.source === "gemini" ? "AI Selling Tips" : "Selling Tips";
     }
   }
 
@@ -2095,7 +2626,7 @@ function _renderAiSuggestionResult(suggestion, inputs) {
     minPrice,
     maxPrice,
     recommendedPrice,
-    description: descEl ? descEl.value : suggestion.description,
+    originalPriceEstimate: origEst,
     source: suggestion.source || "fallback",
   };
 }
@@ -2103,16 +2634,17 @@ function _renderAiSuggestionResult(suggestion, inputs) {
 async function runAiAssistant() {
   if (_aiRequestInFlight) return;
 
-  const title         = (document.getElementById("ai-product")?.value || "").trim();
-  const category      = document.getElementById("ai-category")?.value || "";
-  const condition     = document.getElementById("ai-condition")?.value || "";
-  const rawPrice      = (document.getElementById("ai-price")?.value || "").trim();
-  const rawOriginal   = (document.getElementById("ai-original")?.value || "").trim();
-  const details       = (document.getElementById("ai-details")?.value || "").trim();
+  const title       = (document.getElementById("ai-product")?.value || "").trim();
+  const category    = document.getElementById("ai-category")?.value || "";
+  const condition   = document.getElementById("ai-condition")?.value || "";
+  const age         = (document.getElementById("ai-age")?.value || "").trim();
+  const rawPrice    = (document.getElementById("ai-price")?.value || "").trim();
+  const rawOriginal = (document.getElementById("ai-original")?.value || "").trim();
+  const details     = (document.getElementById("ai-details")?.value || "").trim();
 
-  if (title.length < 2 || !category || !condition) {
-    const msg = "Please enter product title (at least 2 chars), category, and condition.";
-    _setAiStatus("error", msg);
+  if (_sellImages.length === 0 && (title.length < 2 || !category || !condition)) {
+    const msg = "Upload at least 1 product photo, or enter title (min 2 chars), category, and condition.";
+    _setAiStatus("error", msg, false);
     showToast(msg, "info");
     return;
   }
@@ -2120,7 +2652,7 @@ async function runAiAssistant() {
   const price = rawPrice ? Number(rawPrice) : null;
   if (rawPrice && (!Number.isFinite(price) || price <= 0 || price > 10000000)) {
     const msg = "Target price must be between ₹1 and ₹1,00,00,000.";
-    _setAiStatus("error", msg);
+    _setAiStatus("error", msg, false);
     showToast(msg, "error");
     return;
   }
@@ -2128,7 +2660,7 @@ async function runAiAssistant() {
   const originalPrice = rawOriginal ? Number(rawOriginal) : null;
   if (rawOriginal && (!Number.isFinite(originalPrice) || originalPrice <= 0 || originalPrice > 10000000)) {
     const msg = "Original price must be between ₹1 and ₹1,00,00,000.";
-    _setAiStatus("error", msg);
+    _setAiStatus("error", msg, false);
     showToast(msg, "error");
     return;
   }
@@ -2138,7 +2670,7 @@ async function runAiAssistant() {
   if (btn) {
     btn.disabled = true;
     btn.setAttribute("aria-busy", "true");
-    btn.innerHTML = `<i data-lucide="loader-2"></i> Generating…`;
+    btn.innerHTML = `<i data-lucide="loader-2"></i> ${_sellImages.length > 0 ? `Analyzing ${_sellImages.length} photo(s)…` : "Analyzing…"}`;
     safeCreateIcons();
   }
 
@@ -2146,13 +2678,23 @@ async function runAiAssistant() {
     title:         title.slice(0, 80),
     category,
     condition,
+    age:           age.slice(0, 60),
     price:         price ? Math.round(price) : null,
     originalPrice: originalPrice ? Math.round(originalPrice) : null,
-    details:       details.slice(0, 300),
+    details:       details.slice(0, 400),
+    imageCount:    _sellImages.length,
+    images:        _sellImages.map((img) => ({ mimeType: img.aiMimeType, data: img.aiBase64 })),
   };
 
   try {
-    _setAiStatus("loading", "Generating suggestion with Gemini AI…");
+    _setAiStatus(
+      "loading",
+      _sellImages.length > 0
+        ? `Sending ${_sellImages.length} compressed photo(s) to Gemini Vision…`
+        : "Generating listing draft with Gemini AI…",
+      false,
+    );
+
     let suggestion = null;
     let fallbackReason = "";
 
@@ -2160,40 +2702,47 @@ async function runAiAssistant() {
       const res = await window.API.generateListingAi(inputs);
       if (res.ok && res.data) {
         suggestion = res.data;
-        _setAiStatus("success", "Generated with Gemini AI — review and edit before applying.");
+        _aiHasGeneratedOnce = true;
+        _setAiStatus(
+          "success",
+          `Analyzed ${_sellImages.length > 0 ? `${_sellImages.length} photo(s)` : "details"} with Gemini AI — review and edit every field before applying.`,
+          false,
+        );
       } else if (res.fallback) {
         if (res.code === "AUTH_REQUIRED") {
-          fallbackReason = "Sign in to use Gemini AI — showing rule-based estimate instead.";
+          fallbackReason = "Sign in to use Gemini Vision — showing rule-based fallback instead.";
         } else if (res.code === "RATE_LIMITED" || res.code === "GEMINI_QUOTA_EXCEEDED") {
-          fallbackReason = "Gemini quota/rate limit reached — showing rule-based estimate instead.";
+          fallbackReason = "Gemini quota/rate limit reached — showing rule-based fallback instead.";
         } else {
-          fallbackReason = "Gemini AI is unavailable right now — showing rule-based estimate instead.";
+          fallbackReason = res.error
+            ? `${res.error} Showing rule-based fallback instead.`
+            : "Gemini AI is unavailable right now — showing rule-based fallback instead.";
         }
       } else {
-        _setAiStatus("error", res.error || "Please check your inputs and try again.");
+        _setAiStatus("error", res.error || "Please check your inputs or images and retry.", true);
         showToast(res.error || "Invalid input.", "error");
         return;
       }
     } else {
-      fallbackReason = "Gemini AI client unavailable — showing rule-based estimate.";
+      fallbackReason = "Gemini AI client unavailable — showing rule-based fallback.";
     }
 
     if (!suggestion) {
       suggestion = _buildRuleBasedListingSuggestion(inputs);
-      _setAiStatus("warning", fallbackReason);
+      _setAiStatus("warning", fallbackReason, true);
     }
 
     _renderAiSuggestionResult(suggestion, inputs);
   } catch {
     const fallbackSuggestion = _buildRuleBasedListingSuggestion(inputs);
-    _setAiStatus("warning", "Unexpected error contacting Gemini AI — showing rule-based estimate instead.");
+    _setAiStatus("warning", "Unexpected error contacting Gemini AI — showing rule-based fallback.", true);
     _renderAiSuggestionResult(fallbackSuggestion, inputs);
   } finally {
     _aiRequestInFlight = false;
     if (btn) {
       btn.disabled = false;
       btn.removeAttribute("aria-busy");
-      btn.innerHTML = `<i data-lucide="sparkles"></i> Generate Suggestion`;
+      btn.innerHTML = `<i data-lucide="sparkles"></i> ${_aiHasGeneratedOnce ? "Regenerate Analysis" : "Analyze with AI"}`;
       safeCreateIcons();
     }
   }
@@ -2202,26 +2751,63 @@ async function runAiAssistant() {
 function useAiSuggestion() {
   if (!window._aiSuggestion) return;
 
-  const productName = (document.getElementById("ai-product")?.value || "").trim();
-  const category    = document.getElementById("ai-category")?.value || "";
-  const condition   = document.getElementById("ai-condition")?.value || "";
-  const original    = (document.getElementById("ai-original")?.value || "").trim();
+  const titleVal    = (document.getElementById("ai-result-title")?.value || "").trim() ||
+                      (document.getElementById("ai-product")?.value || "").trim();
+  const categoryVal = document.getElementById("ai-result-category")?.value ||
+                      document.getElementById("ai-category")?.value || "";
+  const condVal     = document.getElementById("ai-result-condition")?.value ||
+                      document.getElementById("ai-condition")?.value || "";
   const editedPrice = (document.getElementById("ai-suggested-price-input")?.value || "").trim();
+  const editedOrig  = (document.getElementById("ai-original-estimate-input")?.value || "").trim();
   const editedDesc  = (document.getElementById("ai-description-text")?.value || "").trim();
+  const tagsRaw     = (document.getElementById("ai-tags-input")?.value || "").trim();
+  const appendTags  = Boolean(document.getElementById("ai-append-tags")?.checked);
 
-  if (productName) document.getElementById("f-title").value = productName;
-  if (category)    document.getElementById("f-category").value = category;
-  if (condition)   document.getElementById("f-condition").value = condition;
-  if (editedPrice && Number(editedPrice) > 0) {
-    document.getElementById("f-price").value = editedPrice;
-  } else if (window._aiSuggestion.recommendedPrice > 0) {
-    document.getElementById("f-price").value = window._aiSuggestion.recommendedPrice;
+  document.getElementById("f-title").value       = titleVal ? titleVal.slice(0, 80) : "";
+  document.getElementById("f-category").value    = categoryVal || "";
+  document.getElementById("f-condition").value   = condVal || "";
+
+  // Never invent a fallback price when none was determined or entered.
+  const priceNum = editedPrice ? Number(editedPrice) : NaN;
+  document.getElementById("f-price").value = (Number.isFinite(priceNum) && priceNum > 0)
+    ? String(Math.round(priceNum))
+    : "";
+
+  const origNum = editedOrig ? Number(editedOrig) : NaN;
+  const origEl = document.getElementById("f-original-price");
+  if (origEl) {
+    origEl.value = (editedOrig && Number.isFinite(origNum) && origNum > 0)
+      ? String(Math.round(origNum))
+      : "";
   }
-  if (original)    document.getElementById("f-original-price").value = original;
-  if (editedDesc)  document.getElementById("f-description").value = editedDesc.slice(0, 500);
+
+  let finalDesc = editedDesc;
+  const parsedTags = _parseTagsText(tagsRaw);
+  if (appendTags && parsedTags.length > 0) {
+    const tagLine = `Tags: ${parsedTags.join(", ")}`;
+    if (!finalDesc.toLowerCase().includes("tags:")) {
+      const sep = finalDesc ? "\n" : "";
+      if (finalDesc.length + sep.length + tagLine.length <= 500) {
+        finalDesc = `${finalDesc}${sep}${tagLine}`;
+      } else {
+        const budget = Math.max(0, 500 - sep.length - tagLine.length);
+        finalDesc = budget >= 40
+          ? `${finalDesc.slice(0, budget).trim()}${sep}${tagLine}`
+          : finalDesc.slice(0, 500);
+      }
+    }
+  }
+
+  document.getElementById("f-description").value = finalDesc ? finalDesc.slice(0, 500) : "";
   _updateCharCounter("f-description", "desc-char", 500);
 
-  showToast("Suggestion applied to listing form — review fields before publishing.", "success");
+  _clearSellFormErrors();
+
+  const formEl = document.getElementById("sell-form");
+  if (formEl && typeof formEl.scrollIntoView === "function") {
+    formEl.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  }
+  showToast("AI draft applied — review all required (*) fields before publishing.", "success");
 }
 
 /* ─────────────────────────────────────
@@ -2380,12 +2966,15 @@ async function openConversation(convId) {
   sendBtn.disabled = isReadOnly;
   inputEl.placeholder = isReadOnly ? "Chat is read-only for this listing" : "Write a message…";
 
+  resetChatAiForConversation(conv, isReadOnly);
+
   await window.API.markConversationRead(convId);
   conv.unreadCount = 0;
   updateInboxBadge();
   renderConversationList();
 
   await renderChatMessages(convId);
+  refreshChatSafetyBanner();
   safeCreateIcons();
 }
 
@@ -2396,11 +2985,13 @@ async function renderChatMessages(convId) {
 
   const res = await window.API.getMessages(convId);
   if (!res.ok) {
+    activeChatMessages = [];
     box.innerHTML = `<div class="empty-inline">${esc(res.error || "Could not load messages.")}</div>`;
     return;
   }
 
   const msgs = res.data || [];
+  activeChatMessages = msgs;
   if (msgs.length === 0) {
     box.innerHTML = `<div class="empty-inline">No messages yet. Say hello to start coordinating pickup!</div>`;
     return;
@@ -2439,7 +3030,9 @@ async function handleSendMessage(event) {
       return;
     }
     input.value = "";
+    refreshChatSafetyBanner();
     await renderChatMessages(activeConvId);
+    refreshChatSafetyBanner();
     await loadConversations();
     renderConversationList();
   } finally {
@@ -2658,7 +3251,7 @@ async function onUserSessionUpdated() {
     selectedCampusId = user.campus;
     activeFilters.campus = user.campus;
   }
-  await Promise.all([loadProducts(), loadWishlist(), loadMyListings(), loadConversations()]);
+  await Promise.allSettled([loadProducts(), loadWishlist(), loadMyListings(), loadConversations()]);
   bindChatRealtime();
   populateCampusSelectors();
 
@@ -2671,7 +3264,39 @@ async function onUserSessionUpdated() {
   safeCreateIcons();
 }
 
-document.addEventListener("DOMContentLoaded", () => {
+function _bindImageDropzone(el) {
+  if (!el) return;
+  el.addEventListener("keydown", (e) => {
+    if (e.target !== el && e.target.closest("button")) return;
+    if (e.key === "Enter" || e.key === " ") {
+      e.preventDefault();
+      openSellImagePicker();
+    }
+  });
+  ["dragenter", "dragover"].forEach((evt) => {
+    el.addEventListener(evt, (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      el.classList.add("drag-over");
+    });
+  });
+  ["dragleave", "drop"].forEach((evt) => {
+    el.addEventListener(evt, (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      el.classList.remove("drag-over");
+    });
+  });
+  el.addEventListener("drop", (e) => {
+    const files = e.dataTransfer && e.dataTransfer.files;
+    if (files && files.length > 0) addListingImageFiles(files);
+  });
+}
+
+function _bindUiControlsOnce() {
+  if (window._ckUiBound) return;
+  window._ckUiBound = true;
+
   _bindSearchControl("desktop");
   _bindSearchControl("mobile");
 
@@ -2682,15 +3307,30 @@ document.addEventListener("DOMContentLoaded", () => {
   });
 
   _bindCharCounter("f-description", "desc-char", 500);
-  _bindCharCounter("ai-details", "ai-details-char", 300);
+  _bindCharCounter("ai-details", "ai-details-char", 400);
   _bindCharCounter("ai-description-text", "ai-desc-char", 500);
-});
+
+  _bindImageDropzone(document.getElementById("upload-area"));
+  _bindImageDropzone(document.getElementById("ai-upload-area"));
+  _bindSellValidationListeners();
+}
+
+async function _applyCurrentHashRoute(options = {}) {
+  const route = _parseAppRouteFromHash();
+  if (route.page === "product" && route.productId) {
+    await openProduct(route.productId, null, { ...options, fallbackHome: true });
+    return;
+  }
+  navigate(route.page, options);
+}
 
 window.addEventListener("popstate", () => {
-  if (currentPage === "product") goBack();
+  _applyCurrentHashRoute({ skipHistory: true });
 });
 
-(async function init() {
+async function initializeApp() {
+  _bindUiControlsOnce();
+
   const savedTheme = document.documentElement.getAttribute("data-theme") === "dark" ? "dark" : "light";
   applyTheme(savedTheme);
 
@@ -2698,22 +3338,1103 @@ window.addEventListener("popstate", () => {
   selectedCampusId = savedCampus || window.CK_CAMPUS.defaultId();
   activeFilters.campus = selectedCampusId;
 
+  // Show subtle skeletons while live listings fetch
+  if (window.UI && window.API && window.API.isLive()) {
+    window.UI.showProductSkeletons("recent-products", 4);
+    window.UI.showProductSkeletons("explore-products", 4);
+  }
+
+  let restoredUser = null;
   if (window.AUTH) {
-    await window.AUTH.restoreSession();
+    restoredUser = await window.AUTH.restoreSession();
+    if (window.UI) window.UI.updateNavbarAuthState(restoredUser);
+
+    if (restoredUser && restoredUser.campus) {
+      selectedCampusId = restoredUser.campus;
+      activeFilters.campus = restoredUser.campus;
+    }
+
+    const initialAuthNotice = window.AUTH.consumeAuthNotice && window.AUTH.consumeAuthNotice();
+    if (initialAuthNotice && initialAuthNotice.message) {
+      if (window.UI) {
+        window.UI.openAuthModal("signin");
+        window.UI.setAuthError("signin", initialAuthNotice.message);
+      } else {
+        showToast(initialAuthNotice.message, initialAuthNotice.type || "info", 5500);
+      }
+    }
+
     window.AUTH.onAuthChange(async (user) => {
       if (window.UI) window.UI.updateNavbarAuthState(user);
-      await loadWishlist();
-      await loadMyListings();
-      await loadConversations();
+      if (user && user.campus) {
+        selectedCampusId = user.campus;
+        activeFilters.campus = user.campus;
+      }
+      const authNotice = window.AUTH.consumeAuthNotice && window.AUTH.consumeAuthNotice();
+      if (authNotice && authNotice.message) {
+        showToast(authNotice.message, authNotice.type || "error", 5500);
+      }
+      await Promise.allSettled([loadProducts(), loadWishlist(), loadMyListings(), loadConversations()]);
       bindChatRealtime();
-      if (currentPage === "profile") renderProfile();
-      if (currentPage === "inbox")   renderInbox();
+      populateCampusSelectors();
+      if (currentPage === "home")     renderHome();
+      if (currentPage === "explore")  renderExplore();
+      if (currentPage === "sell")     prepareSellPage();
+      if (currentPage === "wishlist") renderWishlist();
+      if (currentPage === "profile")  renderProfile();
+      if (currentPage === "inbox")    renderInbox();
       safeCreateIcons();
     });
+
     window.AUTH.onPasswordRecovery(() => {
       if (window.UI) window.UI.openAuthModal("recovery");
     });
   }
 
-  await onUserSessionUpdated();
-})();
+  await Promise.allSettled([loadProducts(), loadWishlist(), loadMyListings(), loadConversations()]);
+  bindChatRealtime();
+  populateCampusSelectors();
+
+  const chatMsgInput = document.getElementById("chat-message-input");
+  if (chatMsgInput && !chatMsgInput.dataset.safetyBound) {
+    chatMsgInput.dataset.safetyBound = "1";
+    chatMsgInput.addEventListener("input", () => refreshChatSafetyBanner());
+  }
+
+  await _applyCurrentHashRoute({ replace: true });
+  updateWishlistBadge();
+  updateInboxBadge();
+  safeCreateIcons();
+}
+
+/* ─────────────────────────────────────
+   PHASE 5: CAMPUSKART SHOPPING ASSISTANT
+   Strictly searches ACTIVE CampusKart DB listings only.
+───────────────────────────────────── */
+const SHOPPING_STOP_WORDS = new Set([
+  "a", "an", "the", "for", "and", "or", "in", "on", "to", "of", "with", "under",
+  "below", "max", "maximum", "min", "minimum", "within", "less", "than", "above",
+  "budget", "between", "rs", "inr", "rupees", "price", "need", "want", "find",
+  "show", "me", "looking", "search", "good", "condition", "cheap", "cheapest",
+  "best", "value", "which", "compare", "these", "two", "listing", "listings",
+  "item", "items", "product", "products", "second", "hand", "used", "campuskart",
+  "buy", "recommend", "recommended", "suggest", "options", "available",
+]);
+
+const SHOPPING_CONDITION_SCORES = {
+  "New": 4,
+  "Like New": 3,
+  "Good": 2,
+  "Used": 1,
+};
+
+const _shoppingUiState = {
+  open: true,
+  busy: false,
+  seq: 0,
+  itemMap: {},
+};
+
+function openShoppingAssistantView() {
+  navigate("explore");
+  toggleShoppingAssistant(true);
+  setTimeout(() => {
+    const sec = document.getElementById("shopping-ai-section");
+    const inp = document.getElementById("shopping-query-input");
+    if (sec) sec.scrollIntoView({ behavior: "smooth", block: "start" });
+    if (inp) inp.focus();
+  }, 60);
+}
+
+function toggleShoppingAssistant(forceState) {
+  const body = document.getElementById("shopping-ai-body");
+  const collapseBtn = document.getElementById("shopping-ai-collapse-btn");
+  const toggleBtn = document.getElementById("shopping-ai-toggle-btn");
+  if (!body) return;
+
+  const nextOpen = typeof forceState === "boolean"
+    ? forceState
+    : body.classList.contains("hidden");
+
+  _shoppingUiState.open = nextOpen;
+  body.classList.toggle("hidden", !nextOpen);
+  if (collapseBtn) {
+    collapseBtn.textContent = nextOpen ? "Hide" : "Show";
+    collapseBtn.setAttribute("aria-expanded", nextOpen ? "true" : "false");
+  }
+  if (toggleBtn) {
+    toggleBtn.setAttribute("aria-expanded", nextOpen ? "true" : "false");
+  }
+}
+
+function useShoppingPrompt(promptText, budgetMin = null, budgetMax = null) {
+  const queryEl = document.getElementById("shopping-query-input");
+  const minEl = document.getElementById("shopping-budget-min");
+  const maxEl = document.getElementById("shopping-budget-max");
+
+  if (queryEl) queryEl.value = promptText || "";
+  if (minEl) minEl.value = budgetMin !== null && budgetMin !== undefined ? String(budgetMin) : "";
+  if (maxEl) maxEl.value = budgetMax !== null && budgetMax !== undefined ? String(budgetMax) : "";
+
+  toggleShoppingAssistant(true);
+  runShoppingAssistant();
+}
+
+function resetShoppingAssistant() {
+  const queryEl = document.getElementById("shopping-query-input");
+  const minEl = document.getElementById("shopping-budget-min");
+  const maxEl = document.getElementById("shopping-budget-max");
+  const clearBtn = document.getElementById("shopping-clear-btn");
+  const statusEl = document.getElementById("shopping-status-banner");
+  const resultsEl = document.getElementById("shopping-ai-results");
+
+  if (queryEl) queryEl.value = "";
+  if (minEl) minEl.value = "";
+  if (maxEl) maxEl.value = "";
+  if (clearBtn) clearBtn.classList.add("hidden");
+  if (statusEl) {
+    statusEl.innerHTML = "";
+    statusEl.className = "shopping-status-banner hidden";
+  }
+  if (resultsEl) {
+    resultsEl.innerHTML = "";
+    resultsEl.classList.add("hidden");
+  }
+  _shoppingUiState.itemMap = {};
+}
+
+function openShoppingListing(id) {
+  const cached = _shoppingUiState.itemMap[id] || products.find((p) => p.id === id) || null;
+  if (!id) return;
+  openProduct(id, cached);
+}
+
+function _setShoppingStatus(message, tone = "info", includeLoginBtn = false) {
+  const el = document.getElementById("shopping-status-banner");
+  if (!el) return;
+  if (!message) {
+    el.innerHTML = "";
+    el.className = "shopping-status-banner hidden";
+    return;
+  }
+  el.className = `shopping-status-banner ${tone}`;
+  el.innerHTML = `
+    <span>${esc(message)}</span>
+    ${includeLoginBtn ? `<button type="button" class="btn btn-outline btn-xs" onclick="window.UI && window.UI.openAuthModal('signin')">Log in for Gemini AI</button>` : ""}
+  `;
+}
+
+function parseShoppingQueryLocal(rawQuery, explicitMin, explicitMax) {
+  const query = String(rawQuery || "").trim();
+  const normalized = query.toLowerCase().replace(/,/g, "");
+
+  let budgetMin = explicitMin !== null && explicitMin !== "" && Number.isFinite(Number(explicitMin))
+    ? Number(explicitMin)
+    : null;
+  let budgetMax = explicitMax !== null && explicitMax !== "" && Number.isFinite(Number(explicitMax))
+    ? Number(explicitMax)
+    : null;
+
+  const betweenMatch = normalized.match(/(?:between|from)?\s*(?:rs\.?|inr|₹)?\s*(\d{1,7})\s*(?:to|-|and)\s*(?:rs\.?|inr|₹)?\s*(\d{1,7})/i);
+  if (betweenMatch) {
+    const a = Number(betweenMatch[1]);
+    const b = Number(betweenMatch[2]);
+    if (budgetMin === null) budgetMin = Math.min(a, b);
+    if (budgetMax === null) budgetMax = Math.max(a, b);
+  }
+
+  if (budgetMax === null) {
+    const underMatch = normalized.match(/(?:under|below|less\s*than|within|max(?:imum)?|up\s*to)\s*(?:rs\.?|inr|₹)?\s*(\d{1,7})/i);
+    if (underMatch) budgetMax = Number(underMatch[1]);
+  }
+
+  if (budgetMin === null) {
+    const overMatch = normalized.match(/(?:above|over|more\s*than|min(?:imum)?|at\s*least)\s*(?:rs\.?|inr|₹)?\s*(\d{1,7})/i);
+    if (overMatch) budgetMin = Number(overMatch[1]);
+  }
+
+  const categoryRules = [
+    ["Books", /\b(books?|textbooks?|notes?|ncert|novels?|study\s*gear|study)\b/i],
+    ["Electronics", /\b(electronics?|laptops?|phones?|iphones?|mobiles?|mouse|mice|keyboards?|calculators?|earphones?|headphones?|chargers?|tablets?|cameras?|smartwatch|watch|speakers?|monitors?|earbuds)\b/i],
+    ["Stationery", /\b(stationery|pens?|notebooks?|drafters?|calculators?|folders?|markers?|geometry)\b/i],
+    ["Furniture", /\b(furniture|chairs?|tables?|desks?|shelves?|shelf|racks?|stools?)\b/i],
+    ["Sports", /\b(sports?|bats?|rackets?|racquets?|badminton|football|cricket|cycles?|bicycles?|dumbbells?|gym)\b/i],
+    ["Hostel Essentials", /\b(hostel|kettles?|lamps?|mattress|pillows?|buckets?|mirrors?|irons?|fans?|coolers?|curtains?)\b/i],
+    ["Clothing", /\b(clothing|clothes?|jackets?|hoodies?|shirts?|t-?shirts?|jeans?|shoes?|blazers?|lab\s*coats?)\b/i],
+  ];
+
+  let category = null;
+  for (const [catName, regex] of categoryRules) {
+    if (regex.test(normalized)) {
+      category = catName;
+      break;
+    }
+  }
+
+  const rawTokens = normalized
+    .replace(/₹/g, " ")
+    .replace(/[^a-z0-9\s]/g, " ")
+    .split(/\s+/)
+    .filter(Boolean);
+
+  const keywords = rawTokens.filter((tok) => {
+    if (SHOPPING_STOP_WORDS.has(tok)) return false;
+    if (/^\d+$/.test(tok)) return false;
+    if (tok.length <= 1) return false;
+    return true;
+  });
+
+  return { query, category, budgetMin, budgetMax, keywords };
+}
+
+function _buildDbShoppingComparison(rawQuery, campus, explicitMin, explicitMax) {
+  const parsed = parseShoppingQueryLocal(rawQuery, explicitMin, explicitMax);
+
+  // Strictly ACTIVE listings on CampusKart only
+  const activePool = (products || []).filter((p) => {
+    if (!p || (p.status || "ACTIVE") !== "ACTIVE") return false;
+    if (campus && campus !== "all" && (p.campus || "lpu") !== campus) return false;
+    return true;
+  });
+
+  const hasSpecificTokens = parsed.keywords.length > 0 || Boolean(parsed.category);
+
+  let relevant = [];
+  if (!hasSpecificTokens) {
+    relevant = activePool.map((item) => ({ item, score: 1 }));
+  } else {
+    relevant = activePool
+      .map((item) => {
+        const titleLower = String(item.title || "").toLowerCase();
+        const descLower = String(item.description || "").toLowerCase();
+        const catLower = String(item.category || "").toLowerCase();
+        const condLower = String(item.condition || "").toLowerCase();
+        const locLower = String(item.pickupLocation || "").toLowerCase();
+        const combined = `${titleLower} ${descLower} ${catLower} ${condLower} ${locLower}`;
+
+        let score = 0;
+        if (parsed.category && catLower === parsed.category.toLowerCase()) {
+          score += 5;
+        }
+        for (const kw of parsed.keywords) {
+          if (titleLower.includes(kw)) score += 6;
+          else if (catLower.includes(kw)) score += 3;
+          else if (descLower.includes(kw) || locLower.includes(kw) || condLower.includes(kw)) score += 2;
+        }
+
+        // Handle plural vs singular simple stem (e.g., "headphones" vs "headphone", "books" vs "book")
+        if (score === 0) {
+          for (const kw of parsed.keywords) {
+            const stem = kw.endsWith("s") && kw.length > 3 ? kw.slice(0, -1) : kw;
+            if (combined.includes(stem)) score += 2;
+          }
+        }
+        return { item, score };
+      })
+      .filter((entry) => entry.score > 0)
+      .sort((a, b) => b.score - a.score || a.item.price - b.item.price);
+  }
+
+  const allRelevant = relevant.map((r) => ({
+    ...r.item,
+    sellerName: r.item.seller || r.item.sellerName || "Campus Student",
+  }));
+
+  const withinBudget = allRelevant.filter((item) => {
+    if (parsed.budgetMin !== null && Number(item.price) < parsed.budgetMin) return false;
+    if (parsed.budgetMax !== null && Number(item.price) > parsed.budgetMax) return false;
+    return true;
+  });
+
+  const overBudgetAlternatives = parsed.budgetMax !== null
+    ? allRelevant
+      .filter((item) => Number(item.price) > parsed.budgetMax)
+      .sort((a, b) => Number(a.price) - Number(b.price))
+      .slice(0, 4)
+    : [];
+
+  if (withinBudget.length === 0) {
+    const emptyMsg = parsed.budgetMax !== null && overBudgetAlternatives.length > 0
+      ? `No matching products under ₹${parsed.budgetMax.toLocaleString("en-IN")} are currently available on CampusKart.`
+      : "No matching products are currently available on CampusKart.";
+
+    return {
+      source: "database",
+      model: null,
+      parsed,
+      noMatches: true,
+      sameTopPick: false,
+      emptyMessage: emptyMsg,
+      cheapest: null,
+      cheapestReason: "",
+      bestValue: null,
+      bestValueReason: "",
+      comparisonSummary: overBudgetAlternatives.length > 0
+        ? `No active CampusKart listings fit within ₹${parsed.budgetMax.toLocaleString("en-IN")}, though ${overBudgetAlternatives.length} higher-priced listing(s) matched below.`
+        : "No active CampusKart listings matched your request.",
+      advice: parsed.budgetMax !== null
+        ? "Try increasing your maximum budget or browsing all categories on CampusKart."
+        : "Try broader keywords or switch to All Campuses to see more student listings.",
+      matches: [],
+      overBudgetAlternatives,
+    };
+  }
+
+  const byCheapest = [...withinBudget].sort((a, b) => {
+    if (Number(a.price) !== Number(b.price)) return Number(a.price) - Number(b.price);
+    const condDiff = (SHOPPING_CONDITION_SCORES[b.condition] || 1) - (SHOPPING_CONDITION_SCORES[a.condition] || 1);
+    if (condDiff !== 0) return condDiff;
+    return String(b.createdAt || "").localeCompare(String(a.createdAt || ""));
+  });
+
+  const cheapest = byCheapest[0];
+  const minPrice = Math.max(1, Number(cheapest.price || 1));
+
+  // Best value: balance real condition, original-price savings, detail quality, and relative price
+  const scoredValue = withinBudget.map((item) => {
+    const price = Math.max(1, Number(item.price || 1));
+    const condScore = SHOPPING_CONDITION_SCORES[item.condition] || 1;
+    const discountPct = item.originalPrice && item.originalPrice > price
+      ? Math.min(0.8, (item.originalPrice - price) / item.originalPrice)
+      : 0;
+    const hasDetails = String(item.description || "").trim().length >= 15 ? 0.5 : 0;
+    const priceFactor = minPrice / price; // 1.0 for cheapest, lower as price rises
+    const valueScore = (condScore * 1.35) + (discountPct * 3.0) + (priceFactor * 2.4) + hasDetails;
+    return { item, valueScore, discountPct };
+  }).sort((a, b) => b.valueScore - a.valueScore || Number(a.item.price) - Number(b.item.price));
+
+  const topValueEntry = scoredValue[0];
+  const bestValue = topValueEntry ? topValueEntry.item : null;
+  const sameTopPick = Boolean(cheapest && bestValue && cheapest.id === bestValue.id);
+
+  const cheapestReason = `Lowest active price on CampusKart at ₹${Number(cheapest.price).toLocaleString("en-IN")} (${cheapest.condition} condition).`;
+
+  let bestValueReason = "";
+  if (bestValue) {
+    const discountNote = bestValue.originalPrice && bestValue.originalPrice > bestValue.price
+      ? ` — ${Math.round(((bestValue.originalPrice - bestValue.price) / bestValue.originalPrice) * 100)}% off original ₹${Number(bestValue.originalPrice).toLocaleString("en-IN")}`
+      : "";
+    bestValueReason = sameTopPick
+      ? `Also our Best Value pick: lowest ₹${Number(bestValue.price).toLocaleString("en-IN")} price paired with ${bestValue.condition} condition${discountNote}.`
+      : `Balances ${bestValue.condition} condition with ₹${Number(bestValue.price).toLocaleString("en-IN")} pricing${discountNote}.`;
+  }
+
+  let comparisonSummary = "";
+  if (withinBudget.length === 1) {
+    comparisonSummary = `Found 1 active matching listing on CampusKart: ${cheapest.title} at ₹${Number(cheapest.price).toLocaleString("en-IN")} (${cheapest.condition}).`;
+  } else if (sameTopPick) {
+    comparisonSummary = `Compared ${withinBudget.length} active CampusKart listings. ${cheapest.title} is both the cheapest and the best value at ₹${Number(cheapest.price).toLocaleString("en-IN")}.`;
+  } else {
+    comparisonSummary = `Compared ${withinBudget.length} active CampusKart listings. ${cheapest.title} is cheapest (₹${Number(cheapest.price).toLocaleString("en-IN")}), while ${bestValue.title} offers the best overall value (₹${Number(bestValue.price).toLocaleString("en-IN")}, ${bestValue.condition}).`;
+  }
+
+  return {
+    source: "database",
+    model: null,
+    parsed,
+    noMatches: false,
+    sameTopPick,
+    emptyMessage: null,
+    cheapest,
+    cheapestReason,
+    bestValue,
+    bestValueReason,
+    comparisonSummary,
+    advice: "Inspect items in person at a busy campus pickup spot before paying.",
+    matches: byCheapest,
+    overBudgetAlternatives,
+  };
+}
+
+function _renderShoppingPickCard(item, kind, reasonText, badgeText) {
+  if (!item) return "";
+  _shoppingUiState.itemMap[item.id] = item;
+  const imgSrc = item.image || (Array.isArray(item.imageUrls) && item.imageUrls[0]) || CATEGORY_FALLBACKS[item.category] || CATEGORY_FALLBACKS.Other;
+  const sellerName = item.sellerName || item.seller || "Campus Student";
+  const campusName = window.CK_CAMPUS ? window.CK_CAMPUS.getName(item.campus || "lpu") : (item.campus || "Campus");
+  const originalHtml = item.originalPrice && Number(item.originalPrice) > Number(item.price)
+    ? `<span class="shopping-item-original">₹${Number(item.originalPrice).toLocaleString("en-IN")}</span>`
+    : "";
+
+  return `
+    <div class="shopping-pick-card ${kind}">
+      <span class="shopping-pick-badge ${kind}">${esc(badgeText)}</span>
+      <div class="shopping-item-row">
+        <img
+          class="shopping-item-thumb"
+          src="${esc(imgSrc)}"
+          alt="${esc(item.title)}"
+          onerror="imgFallback(this,'${esc(item.category || "Other")}')"
+        />
+        <div class="shopping-item-info">
+          <div class="shopping-item-title">${esc(item.title)}</div>
+          <div class="shopping-item-price-row">
+            <span class="shopping-item-price">₹${Number(item.price || 0).toLocaleString("en-IN")}</span>
+            ${originalHtml}
+          </div>
+          <div class="shopping-item-meta">${esc(item.condition)} · ${esc(campusName)} · Seller: ${esc(sellerName)}</div>
+        </div>
+      </div>
+      ${reasonText ? `<p class="shopping-pick-reason">${esc(reasonText)}</p>` : ""}
+      <div>
+        <button type="button" class="btn btn-outline btn-xs" onclick="openShoppingListing('${esc(item.id)}')">
+          View Listing
+        </button>
+      </div>
+    </div>
+  `;
+}
+
+function _renderShoppingMatchMiniCard(item, tag = "") {
+  _shoppingUiState.itemMap[item.id] = item;
+  const imgSrc = item.image || (Array.isArray(item.imageUrls) && item.imageUrls[0]) || CATEGORY_FALLBACKS[item.category] || CATEGORY_FALLBACKS.Other;
+  const sellerName = item.sellerName || item.seller || "Campus Student";
+  return `
+    <div class="shopping-pick-card">
+      ${tag ? `<span class="shopping-meta-pill">${esc(tag)}</span>` : ""}
+      <div class="shopping-item-row">
+        <img
+          class="shopping-item-thumb"
+          src="${esc(imgSrc)}"
+          alt="${esc(item.title)}"
+          onerror="imgFallback(this,'${esc(item.category || "Other")}')"
+        />
+        <div class="shopping-item-info">
+          <div class="shopping-item-title">${esc(item.title)}</div>
+          <div class="shopping-item-price-row">
+            <span class="shopping-item-price">₹${Number(item.price || 0).toLocaleString("en-IN")}</span>
+          </div>
+          <div class="shopping-item-meta">${esc(item.condition)} · ${esc(item.pickupLocation || "Campus")} · ${esc(sellerName)}</div>
+        </div>
+      </div>
+      ${item.reason ? `<p class="shopping-pick-reason">${esc(item.reason)}</p>` : ""}
+      <div>
+        <button type="button" class="btn btn-outline btn-xs" onclick="openShoppingListing('${esc(item.id)}')">
+          View Listing
+        </button>
+      </div>
+    </div>
+  `;
+}
+
+function _renderShoppingAssistantResults(data) {
+  const resultsEl = document.getElementById("shopping-ai-results");
+  const clearBtn = document.getElementById("shopping-clear-btn");
+  if (!resultsEl) return;
+
+  _shoppingUiState.itemMap = {};
+  resultsEl.classList.remove("hidden");
+  if (clearBtn) clearBtn.classList.remove("hidden");
+
+  const parsed = data.parsed || {};
+  const matches = Array.isArray(data.matches) ? data.matches.filter((m) => (m.status || "ACTIVE") === "ACTIVE") : [];
+  const overBudget = Array.isArray(data.overBudgetAlternatives)
+    ? data.overBudgetAlternatives.filter((m) => (m.status || "ACTIVE") === "ACTIVE")
+    : [];
+
+  const sourceLabel = data.source === "gemini"
+    ? "Gemini AI + Live DB"
+    : "CampusKart DB Search";
+
+  const budgetPill = parsed.budgetMin != null && parsed.budgetMax != null
+    ? `Budget: ₹${Number(parsed.budgetMin).toLocaleString("en-IN")} – ₹${Number(parsed.budgetMax).toLocaleString("en-IN")}`
+    : parsed.budgetMax != null
+      ? `Max Budget: ₹${Number(parsed.budgetMax).toLocaleString("en-IN")}`
+      : parsed.budgetMin != null
+        ? `Min Budget: ₹${Number(parsed.budgetMin).toLocaleString("en-IN")}`
+        : "";
+
+  const metaPillsHtml = `
+    <div class="shopping-summary-head">
+      <div class="shopping-meta-pills">
+        <span class="shopping-meta-pill ${data.source === "gemini" ? "source-ai" : ""}">${esc(sourceLabel)}</span>
+        ${parsed.category ? `<span class="shopping-meta-pill">Category: ${esc(parsed.category)}</span>` : ""}
+        ${budgetPill ? `<span class="shopping-meta-pill">${esc(budgetPill)}</span>` : ""}
+        <span class="shopping-meta-pill">${matches.length} active match${matches.length === 1 ? "" : "es"}</span>
+      </div>
+    </div>
+  `;
+
+  if (data.noMatches || matches.length === 0) {
+    const emptyText = data.emptyMessage || "No matching products are currently available on CampusKart.";
+    const overBudgetHtml = overBudget.length > 0
+      ? `
+        <div class="shopping-overbudget-box">
+          <h4>Above your ₹${Number(parsed.budgetMax || 0).toLocaleString("en-IN")} budget — Closest CampusKart alternatives</h4>
+          <div class="shopping-matches-list">
+            ${overBudget.map((item) => _renderShoppingMatchMiniCard(item, "Over Budget")).join("")}
+          </div>
+        </div>
+      `
+      : "";
+
+    resultsEl.innerHTML = `
+      ${metaPillsHtml}
+      <div class="shopping-empty-state">
+        <p>${esc(emptyText)}</p>
+        <span>${esc(data.advice || "All suggestions are checked strictly against active CampusKart student listings.")}</span>
+      </div>
+      ${overBudgetHtml}
+    `;
+    return;
+  }
+
+  let spotlightHtml = "";
+  if (data.cheapest && data.sameTopPick) {
+    spotlightHtml = `
+      <div class="shopping-spotlight-grid single">
+        ${_renderShoppingPickCard(
+          data.cheapest,
+          "cheapest",
+          data.bestValueReason || data.cheapestReason,
+          "Cheapest & Best Value",
+        )}
+      </div>
+    `;
+  } else {
+    const cards = [];
+    if (data.cheapest) {
+      cards.push(_renderShoppingPickCard(data.cheapest, "cheapest", data.cheapestReason, "Cheapest Match"));
+    }
+    if (data.bestValue) {
+      cards.push(_renderShoppingPickCard(data.bestValue, "best-value", data.bestValueReason, "Best Value"));
+    }
+    if (cards.length > 0) {
+      spotlightHtml = `<div class="shopping-spotlight-grid ${cards.length === 1 ? "single" : ""}">${cards.join("")}</div>`;
+    }
+  }
+
+  const allMatchesHtml = matches.length > 0
+    ? `
+      <div>
+        <div class="shopping-section-label">Active CampusKart Matches (${matches.length})</div>
+        <div class="shopping-matches-list">
+          ${matches.map((item) => {
+            const label = data.cheapest && item.id === data.cheapest.id
+              ? (data.sameTopPick ? "Cheapest + Best Value" : "Cheapest")
+              : (data.bestValue && item.id === data.bestValue.id ? "Best Value" : "");
+            return _renderShoppingMatchMiniCard(item, label);
+          }).join("")}
+        </div>
+      </div>
+    `
+    : "";
+
+  const overBudgetHtml = overBudget.length > 0
+    ? `
+      <div class="shopping-overbudget-box">
+        <h4>Above your budget — Other matching CampusKart listings</h4>
+        <div class="shopping-matches-list">
+          ${overBudget.map((item) => _renderShoppingMatchMiniCard(item, "Above Budget")).join("")}
+        </div>
+      </div>
+    `
+    : "";
+
+  resultsEl.innerHTML = `
+    ${metaPillsHtml}
+    ${data.comparisonSummary ? `<div class="shopping-comparison-note">${esc(data.comparisonSummary)}</div>` : ""}
+    ${spotlightHtml}
+    ${!data.bestValue && matches.length > 0 ? `<p class="shopping-item-meta">Best Value was not forced because available details were insufficient to compare fairly.</p>` : ""}
+    ${allMatchesHtml}
+    ${overBudgetHtml}
+    ${data.advice ? `<p class="shopping-item-meta">${esc(data.advice)}</p>` : ""}
+  `;
+}
+
+function handleShoppingAssistantSubmit(event) {
+  if (event) event.preventDefault();
+  runShoppingAssistant();
+}
+
+async function runShoppingAssistant() {
+  if (_shoppingUiState.busy) return;
+
+  const queryEl = document.getElementById("shopping-query-input");
+  const minEl = document.getElementById("shopping-budget-min");
+  const maxEl = document.getElementById("shopping-budget-max");
+  const submitBtn = document.getElementById("shopping-submit-btn");
+
+  const query = (queryEl ? queryEl.value : "").trim();
+  const minRaw = minEl ? minEl.value.trim() : "";
+  const maxRaw = maxEl ? maxEl.value.trim() : "";
+  const budgetMin = minRaw !== "" ? Number(minRaw) : null;
+  const budgetMax = maxRaw !== "" ? Number(maxRaw) : null;
+
+  if (!query && budgetMin === null && budgetMax === null) {
+    _setShoppingStatus("Enter a product keyword or budget to search CampusKart listings.", "warning");
+    return;
+  }
+
+  if ((budgetMin !== null && (!Number.isFinite(budgetMin) || budgetMin < 0))
+    || (budgetMax !== null && (!Number.isFinite(budgetMax) || budgetMax <= 0))) {
+    _setShoppingStatus("Enter a valid non-negative minimum or positive maximum ₹ budget.", "warning");
+    return;
+  }
+
+  if (budgetMin !== null && budgetMax !== null && budgetMin > budgetMax) {
+    _setShoppingStatus("Minimum budget cannot exceed maximum budget.", "warning");
+    return;
+  }
+
+  const campusEl = document.getElementById("explore-campus-filter");
+  const campus = (campusEl && campusEl.value) ? campusEl.value : (selectedCampusId || "all");
+
+  const seq = ++_shoppingUiState.seq;
+  _shoppingUiState.busy = true;
+  if (submitBtn) submitBtn.disabled = true;
+
+  try {
+    if (!products || products.length === 0) {
+      await loadProducts();
+    }
+    if (seq !== _shoppingUiState.seq) return;
+
+    const dbComparison = _buildDbShoppingComparison(query, campus, budgetMin, budgetMax);
+    const authed = Boolean(window.AUTH && window.AUTH.isAuthenticated());
+    const geminiEnabled = Boolean(window.APP_CONFIG && window.APP_CONFIG.GEMINI_ENABLED);
+
+    if (!authed || !geminiEnabled) {
+      _renderShoppingAssistantResults(dbComparison);
+      _setShoppingStatus(
+        "Showing live CampusKart database search & price comparison (available to all visitors). Log in to unlock Gemini AI shopping insights.",
+        "info",
+        !authed,
+      );
+      return;
+    }
+
+    _setShoppingStatus("Comparing active CampusKart listings with Gemini AI…", "info");
+    const effectiveQuery = query || (budgetMax !== null ? `Items under ₹${budgetMax}` : `Items from ₹${budgetMin}`);
+    const aiRes = await window.API.askShoppingAssistant({
+      query: effectiveQuery,
+      campus,
+      budgetMin,
+      budgetMax,
+    });
+
+    if (seq !== _shoppingUiState.seq) return;
+
+    if (aiRes.data && !aiRes.error) {
+      _renderShoppingAssistantResults(aiRes.data);
+      _setShoppingStatus("Gemini AI comparison verified against live CampusKart listings.", "info");
+      return;
+    }
+
+    if (aiRes.validationError) {
+      _setShoppingStatus(aiRes.error || "Please refine your search query or budget.", "warning");
+      return;
+    }
+
+    // Honest graceful fallback to real DB comparison when Edge Function is unavailable or quota-limited
+    _renderShoppingAssistantResults(dbComparison);
+    _setShoppingStatus(
+      `${aiRes.error || "Gemini AI is unavailable right now."} Showing live CampusKart database comparison instead.`,
+      aiRes.quotaExceeded ? "warning" : "info",
+    );
+  } finally {
+    if (seq === _shoppingUiState.seq) {
+      _shoppingUiState.busy = false;
+      if (submitBtn) submitBtn.disabled = false;
+      safeCreateIcons();
+    }
+  }
+}
+
+/* ─────────────────────────────────────
+   PHASE 6: GEMINI CHAT ASSISTANCE
+   Strictly conversation-scoped & manual send only.
+───────────────────────────────────── */
+const _chatAiState = {
+  open: false,
+  busy: false,
+  seq: 0,
+  pendingSuggestion: "",
+  activeConvId: null,
+  lastAction: null,
+};
+
+function _scanLocalChatSafety(messages = [], draft = "", listingStatus = "ACTIVE") {
+  const combined = [
+    String(draft || ""),
+    ...(Array.isArray(messages) ? messages.map((m) => String(m?.body || "")) : []),
+  ].join("\n").toLowerCase();
+
+  const warnings = [];
+  if (/\b(otp|upi\s*pin|mpin|scan\s*qr|qr\s*code|collect\s*request|request\s*money|verify\s*link|kyc)\b/i.test(combined)) {
+    warnings.push("Safety alert: Never scan unknown QR codes, share OTPs/UPI PINs, or approve payment requests to 'receive' money.");
+  }
+  if (/\b(advance|booking\s*amount|token\s*money|pay\s*first|pay\s*half|deposit\s*first|gift\s*card)\b/i.test(combined)) {
+    warnings.push("Safety alert: Avoid sending advance payments before inspecting the product in person on campus.");
+  }
+  if (/\b(courier|parcel|ship|shipping|dtdc|delhivery|outside\s*campus)\b/i.test(combined)) {
+    warnings.push("Safety tip: CampusKart is meant for face-to-face on-campus handoffs rather than courier shipping.");
+  }
+  if (listingStatus === "RESERVED" && warnings.length < 2) {
+    warnings.push("Pickup note: This listing is marked RESERVED — confirm pickup time & campus spot clearly.");
+  }
+  return warnings;
+}
+
+function refreshChatSafetyBanner(extraHints = []) {
+  const banner = document.getElementById("chat-safety-banner");
+  if (!banner) return;
+
+  const conv = conversations.find((c) => c.id === activeConvId);
+  const input = document.getElementById("chat-message-input");
+  const draft = input ? input.value : "";
+
+  const localWarnings = _scanLocalChatSafety(activeChatMessages, draft, conv?.listingStatus || "ACTIVE");
+  const merged = [];
+  const seen = new Set();
+  for (const w of [...localWarnings, ...(Array.isArray(extraHints) ? extraHints : [])]) {
+    const clean = String(w || "").trim();
+    if (!clean) continue;
+    const key = clean.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    merged.push(clean);
+    if (merged.length >= 2) break;
+  }
+
+  if (merged.length === 0) {
+    banner.innerHTML = "";
+    banner.classList.add("hidden");
+    return;
+  }
+
+  banner.classList.remove("hidden");
+  banner.innerHTML = `<i data-lucide="shield-alert"></i><span>${esc(merged.join(" "))}</span>`;
+  safeCreateIcons();
+}
+
+function resetChatAiForConversation(conv, isReadOnly) {
+  _chatAiState.pendingSuggestion = "";
+  _chatAiState.activeConvId = conv ? conv.id : null;
+  _chatAiState.seq++;
+  _chatAiState.busy = false;
+
+  const roleLabel = document.getElementById("chat-ai-role-btn-label");
+  if (roleLabel) {
+    roleLabel.textContent = conv && conv.isBuyer ? "Buyer Questions" : "Share Item Info";
+  }
+
+  document.querySelectorAll(".chat-ai-action-btn").forEach((btn) => {
+    const action = btn.dataset.chatAction;
+    if (action === "summarize") {
+      btn.disabled = false;
+    } else {
+      btn.disabled = Boolean(isReadOnly);
+    }
+  });
+
+  const body = document.getElementById("chat-ai-body");
+  const statusEl = document.getElementById("chat-ai-status");
+  const resultsEl = document.getElementById("chat-ai-results");
+  const confirmEl = document.getElementById("chat-draft-confirm");
+
+  if (statusEl) {
+    statusEl.textContent = "";
+    statusEl.className = "chat-ai-status hidden";
+  }
+  if (resultsEl) resultsEl.innerHTML = "";
+  if (confirmEl) confirmEl.classList.add("hidden");
+  if (body) body.classList.add("hidden");
+
+  const toggleBtn = document.getElementById("chat-ai-toggle-btn");
+  _chatAiState.open = false;
+  if (toggleBtn) toggleBtn.setAttribute("aria-expanded", "false");
+}
+
+function toggleChatAiPanel(forceOpen) {
+  const body = document.getElementById("chat-ai-body");
+  const toggleBtn = document.getElementById("chat-ai-toggle-btn");
+  if (!body) return;
+
+  const nextOpen = typeof forceOpen === "boolean"
+    ? forceOpen
+    : body.classList.contains("hidden");
+
+  _chatAiState.open = nextOpen;
+  body.classList.toggle("hidden", !nextOpen);
+  if (toggleBtn) toggleBtn.setAttribute("aria-expanded", nextOpen ? "true" : "false");
+
+  const resultsEl = document.getElementById("chat-ai-results");
+  const statusEl = document.getElementById("chat-ai-status");
+  if (nextOpen && resultsEl && !resultsEl.innerHTML.trim() && statusEl && statusEl.classList.contains("hidden")) {
+    statusEl.textContent = "Choose an action above (Suggest Reply, Negotiation Help, Questions, Improve Message, or Summarize Chat). Messages are never sent automatically.";
+    statusEl.className = "chat-ai-status";
+  }
+}
+
+function _buildLocalChatTemplates(conv, action, draft) {
+  const title = (conv && conv.listingTitle) || "this item";
+  const price = conv && conv.listingPrice ? `₹${Number(conv.listingPrice).toLocaleString("en-IN")}` : "your listed price";
+  const isBuyer = conv ? Boolean(conv.isBuyer) : true;
+
+  if (action === "summarize") {
+    const count = activeChatMessages.length;
+    const latest = count ? activeChatMessages[count - 1].body : "No messages exchanged yet.";
+    return {
+      summary: count
+        ? `${count} message(s) in this chat about ${title} (${price}). Latest note: "${latest.slice(0, 140)}"`
+        : `No messages yet for ${title} (${price}).`,
+      suggestions: isBuyer
+        ? [`Hi, is ${title} still available? When and where on campus can we meet to inspect it?`]
+        : [`Hi! ${title} is available for ${price}. Let me know what campus pickup slot suits you.`],
+    };
+  }
+
+  if (action === "improve_message") {
+    const cleanDraft = String(draft || "").trim();
+    return {
+      summary: null,
+      suggestions: [
+        cleanDraft,
+        isBuyer
+          ? `Hi! ${cleanDraft} Also let me know a convenient campus spot and time to inspect ${title}.`
+          : `Hi! ${cleanDraft} Happy to meet at a public spot on campus for pickup.`,
+      ].filter(Boolean),
+    };
+  }
+
+  if (action === "negotiation") {
+    return {
+      summary: null,
+      suggestions: isBuyer
+        ? [
+            `Hi! I'm really interested in ${title}. If everything looks good during campus inspection, would you consider a slightly lower price?`,
+            `Could you share if there's any room for negotiation on ${price} for quick on-campus pickup?`,
+          ]
+        : [
+            `Thanks for reaching out! ${price} is already priced fairly for ${title}, and we can inspect it together on campus.`,
+            `I can keep a small campus-pickup discount open if you can collect ${title} today.`,
+          ],
+    };
+  }
+
+  if (action === "buyer_questions") {
+    return {
+      summary: null,
+      suggestions: isBuyer
+        ? [
+            `Hi! Could you share how old ${title} is and if there are any scratches or defects?`,
+            `Does ${title} include all original accessories, and where on campus is best to meet?`,
+          ]
+        : [
+            `${title} is in the condition listed and ready for inspection on campus before you pay.`,
+            `Let me know if you'd like specific photos or pickup timing details at a hostel/academic block.`,
+          ],
+    };
+  }
+
+  return {
+    summary: null,
+    suggestions: isBuyer
+      ? [
+          `Hi! Is ${title} still available for ${price}?`,
+          `When are you free on campus today or tomorrow so I can take a look?`,
+        ]
+      : [
+          `Hi! Yes, ${title} is still available for ${price}. When would you like to meet on campus?`,
+          `Happy to answer any questions or meet at a convenient public campus spot.`,
+        ],
+  };
+}
+
+function _renderChatAiResult({ action, summary = null, suggestions = [], safetyHints = [], disclaimer = "", isFallback = false }) {
+  const resultsEl = document.getElementById("chat-ai-results");
+  if (!resultsEl) return;
+
+  const list = Array.isArray(suggestions) ? suggestions : [];
+  const summaryHtml = summary
+    ? `<div class="chat-ai-summary-card"><strong>Chat Summary:</strong> ${esc(summary)}</div>`
+    : "";
+
+  const cardsHtml = list.map((text, idx) => `
+    <div class="chat-ai-suggestion-card">
+      <textarea
+        class="chat-ai-suggestion-input"
+        id="chat-ai-sug-${idx}"
+        rows="2"
+        maxlength="1000"
+        aria-label="Editable AI message suggestion ${idx + 1}"
+      >${esc(text)}</textarea>
+      <div class="chat-ai-suggestion-actions">
+        <button type="button" class="btn btn-outline btn-xs" onclick="copyChatAiSuggestion(${idx})">Copy</button>
+        <button type="button" class="btn btn-primary btn-xs" onclick="insertChatAiSuggestion(${idx})">Insert into Chat</button>
+      </div>
+    </div>
+  `).join("");
+
+  const note = disclaimer || (isFallback
+    ? "Quick starter templates — review and edit before sending. Messages are never sent automatically."
+    : "AI suggestions only — review and edit before sending. Messages are never sent automatically.");
+
+  resultsEl.innerHTML = `
+    ${summaryHtml}
+    ${cardsHtml || (action !== "summarize" ? `<div class="chat-ai-status">No suggestions returned. Try writing a quick message directly.</div>` : "")}
+    <div class="chat-ai-disclaimer">${esc(note)}</div>
+  `;
+
+  if (Array.isArray(safetyHints) && safetyHints.length > 0) {
+    refreshChatSafetyBanner(safetyHints);
+  }
+}
+
+async function runChatAssistant(action) {
+  if (_chatAiState.busy) return;
+  if (!activeConvId) {
+    showToast("Open a conversation first.", "info");
+    return;
+  }
+
+  const conv = conversations.find((c) => c.id === activeConvId);
+  if (!conv) return;
+
+  const isReadOnly = conv.listingStatus === "SOLD" || conv.listingStatus === "REMOVED";
+  if (isReadOnly && action !== "summarize") {
+    showToast("This listing is closed. Only chat summary is available.", "info");
+    return;
+  }
+
+  const inputEl = document.getElementById("chat-message-input");
+  const draft = inputEl ? inputEl.value.trim() : "";
+
+  toggleChatAiPanel(true);
+
+  const statusEl = document.getElementById("chat-ai-status");
+  const confirmEl = document.getElementById("chat-draft-confirm");
+  if (confirmEl) confirmEl.classList.add("hidden");
+
+  if (action === "improve_message" && !draft) {
+    if (statusEl) {
+      statusEl.textContent = "Type your draft in the message box first, then click Improve Message.";
+      statusEl.className = "chat-ai-status warning";
+    }
+    if (inputEl) inputEl.focus();
+    return;
+  }
+
+  const seq = ++_chatAiState.seq;
+  _chatAiState.busy = true;
+  _chatAiState.lastAction = action;
+  document.querySelectorAll(".chat-ai-action-btn").forEach((b) => { b.disabled = true; });
+
+  if (statusEl) {
+    statusEl.textContent = "Generating AI suggestions for this conversation…";
+    statusEl.className = "chat-ai-status";
+  }
+
+  try {
+    const res = await window.API.askChatAssistant({
+      conversationId: activeConvId,
+      action,
+      draft,
+    });
+
+    if (seq !== _chatAiState.seq) return;
+
+    if (res.data && !res.error) {
+      if (statusEl) {
+        statusEl.textContent = "Suggestions ready. Edit below before inserting — nothing is sent automatically.";
+        statusEl.className = "chat-ai-status";
+      }
+      _renderChatAiResult(res.data);
+      return;
+    }
+
+    if (res.validationError || res.forbidden) {
+      if (statusEl) {
+        statusEl.textContent = res.error || "Could not run AI assistant for this request.";
+        statusEl.className = "chat-ai-status warning";
+      }
+      return;
+    }
+
+    const fallback = _buildLocalChatTemplates(conv, action, draft);
+    if (statusEl) {
+      statusEl.textContent = `${res.error || "Gemini AI is unavailable right now."} Showing quick local templates instead — normal chat works normally.`;
+      statusEl.className = "chat-ai-status warning";
+    }
+    _renderChatAiResult({
+      action,
+      summary: fallback.summary,
+      suggestions: fallback.suggestions,
+      isFallback: true,
+    });
+  } finally {
+    if (seq === _chatAiState.seq) {
+      _chatAiState.busy = false;
+      const currentConv = conversations.find((c) => c.id === activeConvId);
+      const closed = currentConv && (currentConv.listingStatus === "SOLD" || currentConv.listingStatus === "REMOVED");
+      document.querySelectorAll(".chat-ai-action-btn").forEach((b) => {
+        b.disabled = b.dataset.chatAction === "summarize" ? false : Boolean(closed);
+      });
+      safeCreateIcons();
+    }
+  }
+}
+
+async function copyChatAiSuggestion(idx) {
+  const ta = document.getElementById(`chat-ai-sug-${idx}`);
+  const text = ta ? ta.value.trim() : "";
+  if (!text) return;
+  try {
+    await navigator.clipboard.writeText(text);
+    showToast("Suggestion copied to clipboard.", "success");
+  } catch {
+    showToast("Select and copy the text manually.", "info");
+  }
+}
+
+function insertChatAiSuggestion(idx) {
+  const ta = document.getElementById(`chat-ai-sug-${idx}`);
+  const input = document.getElementById("chat-message-input");
+  const confirmEl = document.getElementById("chat-draft-confirm");
+  if (!ta || !input) return;
+
+  if (input.disabled) {
+    showToast("This conversation is read-only.", "info");
+    return;
+  }
+
+  const text = ta.value.trim();
+  if (!text) return;
+
+  if (input.value.trim()) {
+    _chatAiState.pendingSuggestion = text;
+    if (confirmEl) confirmEl.classList.remove("hidden");
+    return;
+  }
+
+  input.value = text;
+  input.focus();
+  refreshChatSafetyBanner();
+  showToast("Inserted into message box — review and click Send when ready.", "info");
+}
+
+function confirmChatDraftOverwrite(mode) {
+  const input = document.getElementById("chat-message-input");
+  const confirmEl = document.getElementById("chat-draft-confirm");
+  const pending = _chatAiState.pendingSuggestion;
+  _chatAiState.pendingSuggestion = "";
+  if (confirmEl) confirmEl.classList.add("hidden");
+
+  if (!input || !pending || mode === "cancel") return;
+
+  if (mode === "replace") {
+    input.value = pending;
+  } else if (mode === "append") {
+    const existing = input.value.trim();
+    input.value = existing ? `${existing} ${pending}` : pending;
+  }
+  input.focus();
+  refreshChatSafetyBanner();
+}
+
+if (document.readyState === "loading") {
+  document.addEventListener("DOMContentLoaded", initializeApp);
+} else {
+  initializeApp();
+}
