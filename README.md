@@ -278,13 +278,4 @@ supabase functions deploy chat-assistant
 
 ---
 
-## 17. Team
 
-| Team Member | Role | Contributions |
-| --- | --- | --- |
-| **[Team Member 1]** | Frontend & UI/UX | Responsive layout, Dark/Light themes, Marketplace search/filters, Multi-image Sell UI, Shopping & Chat AI panels |
-| **[Team Member 2]** | Auth & Database Security | Persistent sessions, Google OAuth, 6-table PostgreSQL schema, RLS policies, Column grants, Storage & Realtime |
-| **[Team Member 3]** | Gemini AI & Edge Functions | `generate-listing-ai` Vision integration, `shopping-assistant`, `chat-assistant`, `_shared/ai-core.ts`, fallback logic |
-| **[Team Member 4]** | Architecture, Docs & QA | Early `backend/` AWS SAM exploration, testing, Netlify hosting, GitHub & hackathon documentation |
-
-*(Replace placeholders with actual team member names before final submission.)*
