@@ -1,43 +1,100 @@
 /**
- * CampusKart — Frontend Configuration  (js/config.js)
- * =====================================================
- * Replace the placeholder values below with real values
- * from your AWS deployment.  See docs/AWS_SETUP.md for
- * step-by-step instructions.
- *
- * NEVER commit real credentials here.
- * Cognito client IDs are public (they are not secrets),
- * but the User Pool is protected by Cognito itself.
+ * CampusKart — Frontend Configuration (js/config.js)
+ * ====================================================
+ * Only PUBLIC values belong here (Supabase Project URL and anon key).
+ * NEVER place service_role keys, database passwords, or Gemini API
+ * keys in frontend files.
  */
 
 const CONFIG = {
-  // ─── Set to true while you have NOT yet deployed the backend ───
-  // When true the app falls back to the original localStorage demo.
-  DEMO_MODE: true,
+  // Supabase Public Client Settings (Project Settings -> API)
+  SUPABASE_URL: "https://osmnwkegxkauygjlnita.supabase.co",
+  SUPABASE_ANON_KEY: "sb_publishable_NyAwLYZkB2GP9ud__uz6bA_0b8UlEi9",
+  SUPABASE_STORAGE_BUCKET: "listing-images",
 
-  // ─── API Gateway ───────────────────────────────────────────────
-  // Replace with the "API Endpoint" shown after `sam deploy`
-  // Example: "https://abc123.execute-api.ap-south-1.amazonaws.com/prod"
-  API_BASE_URL: "https://YOUR_API_ID.execute-api.ap-south-1.amazonaws.com/prod",
+  // Internal development-only fallback for testing frontend search & UI
+  // when Supabase credentials are not yet configured. Automatically ignored
+  // whenever real Supabase credentials are set above.
+  DEV_FIXTURES: false,
 
-  // ─── Cognito ───────────────────────────────────────────────────
-  // Find these in AWS Console → Cognito → Your User Pool
-  COGNITO_USER_POOL_ID: "ap-south-1_XXXXXXXXX",
-  COGNITO_CLIENT_ID:    "XXXXXXXXXXXXXXXXXXXXXXXXXX",
-  COGNITO_REGION:       "ap-south-1",
+  // Multi-Campus Registry (more campuses can be added alongside DB migration)
+  CAMPUSES: [
+    {
+      id:       "lpu",
+      name:     "Lovely Professional University",
+      location: "Phagwara, Punjab, India",
+      label:    "Lovely Professional University, Phagwara, Punjab, India",
+    },
+  ],
+  DEFAULT_CAMPUS_ID: "lpu",
 
-  // ─── AWS Region (must match your SAM deployment region) ────────
-  AWS_REGION: "ap-south-1",
-
-  // ─── Application constants ─────────────────────────────────────
-  APP_NAME:    "CampusKart",
-  UNIVERSITY:  "Lovely Professional University (LPU)",
+  // Application Constants
+  APP_NAME:     "CampusKart",
   MAX_IMAGE_MB: 5,
 
-  // ─── Feature flags ─────────────────────────────────────────────
-  // Set to true only after you have deployed the Bedrock Lambda
-  BEDROCK_ENABLED: false,
+  // Gemini Edge Function integration (key lives only in Supabase server secrets)
+  GEMINI_ENABLED:       true,
+  GEMINI_FUNCTION_NAME: "generate-listing-ai",
 };
 
-// Make config available globally (this file is loaded before script.js)
+let _supabaseClient = null;
+
+function isSupabaseConfigured() {
+  const url = (CONFIG.SUPABASE_URL || "").trim();
+  const key = (CONFIG.SUPABASE_ANON_KEY || "").trim();
+  return (
+    url.startsWith("https://") &&
+    !url.includes("YOUR_PROJECT_REF") &&
+    key.length > 20 &&
+    !key.includes("YOUR_SUPABASE_ANON_KEY") &&
+    typeof window.supabase !== "undefined" &&
+    typeof window.supabase.createClient === "function"
+  );
+}
+
+function getSupabaseClient() {
+  if (!isSupabaseConfigured()) return null;
+  if (!_supabaseClient) {
+    _supabaseClient = window.supabase.createClient(CONFIG.SUPABASE_URL, CONFIG.SUPABASE_ANON_KEY, {
+      auth: {
+        persistSession:     true,
+        autoRefreshToken:   true,
+        detectSessionInUrl: true,
+      },
+    });
+  }
+  return _supabaseClient;
+}
+
+function getCampusById(campusId) {
+  return CONFIG.CAMPUSES.find((c) => c.id === campusId) || CONFIG.CAMPUSES[0];
+}
+
+function getCampusName(campusId) {
+  const c = getCampusById(campusId);
+  return c ? c.name : "Campus";
+}
+
+function getCampusLocation(campusId) {
+  const c = getCampusById(campusId);
+  return c ? c.location : "";
+}
+
+function getCampusFullLabel(campusId) {
+  const c = getCampusById(campusId);
+  return c ? c.label : "Campus";
+}
+
 window.APP_CONFIG = CONFIG;
+window.CK_SUPABASE = {
+  isConfigured: isSupabaseConfigured,
+  getClient:    getSupabaseClient,
+};
+window.CK_CAMPUS = {
+  list:         () => CONFIG.CAMPUSES,
+  defaultId:    () => CONFIG.DEFAULT_CAMPUS_ID,
+  getById:      getCampusById,
+  getName:      getCampusName,
+  getLocation:  getCampusLocation,
+  getFullLabel: getCampusFullLabel,
+};

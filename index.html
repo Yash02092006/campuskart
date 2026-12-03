@@ -3,27 +3,33 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>CampusKart – LPU Student Marketplace</title>
-  <meta name="description" content="Buy, sell and exchange student essentials exclusively at Lovely Professional University, Phagwara." />
+  <title>CampusKart – Your Campus. Your Marketplace.</title>
+  <meta name="description" content="Buy, sell and exchange essentials with people in your campus." />
+
+  <!-- Apply saved theme before first paint to prevent light/dark flicker -->
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem("campuskart_theme");
+        var prefersDark = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
+        var theme = saved || (prefersDark ? "dark" : "light");
+        if (theme === "dark") document.documentElement.setAttribute("data-theme", "dark");
+      } catch (e) {}
+    })();
+  </script>
+
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="style.css" />
 
-  <!-- ───────────────────────────────────────────────────────────
-       CAMPUSKART FRONTEND MODULES  (must load before script.js)
-       ─────────────────────────────────────────────────────────── -->
-  <!-- 1. App configuration — set DEMO_MODE and AWS endpoints here -->
-  <script src="js/config.js"></script>
-
-  <!-- 2. Amazon Cognito Identity SDK  (only used when DEMO_MODE is false)
-       Loaded from the official Amazon CDN.  When offline or in demo mode
-       its absence is handled gracefully in auth.js. -->
-  <script src="https://amazon-cognito-identity-js.s3.amazonaws.com/amazon-cognito-identity.min.js"
-          onerror="console.warn('Cognito SDK unavailable – demo mode active')"
+  <!-- Supabase JS v2 SDK -->
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.min.js"
+          onerror="console.warn('Supabase SDK could not be loaded')"
           defer></script>
 
-  <!-- 3. Auth, API, and UI helper modules -->
+  <!-- CampusKart Frontend Modules (must load before script.js) -->
+  <script src="js/config.js"></script>
   <script src="js/auth.js"></script>
   <script src="js/api.js"></script>
   <script src="js/ui.js"></script>
@@ -36,62 +42,142 @@
   <!-- ══════════════════════════════════════════════
        NAVIGATION
   ══════════════════════════════════════════════ -->
-  <nav class="navbar" id="navbar">
+  <header class="navbar" id="navbar">
     <div class="nav-container">
 
       <!-- Logo -->
-      <a class="nav-logo" href="#" onclick="navigate('home')" aria-label="CampusKart home">
+      <a class="nav-logo" href="#" onclick="navigate('home'); return false;" aria-label="CampusKart home">
         <div class="logo-icon">
           <i data-lucide="shopping-bag"></i>
         </div>
         <span class="logo-text">Campus<span class="logo-accent">Kart</span></span>
-        <span class="lpu-tag">LPU</span>
       </a>
 
-      <!-- Desktop Search -->
-      <div class="nav-search" role="search">
-        <i data-lucide="search" class="search-icon" aria-hidden="true"></i>
-        <input
-          type="text"
-          id="nav-search-input"
-          placeholder="Search textbooks, calculators, furniture…"
-          aria-label="Search products"
-        />
-        <button class="search-btn" onclick="handleSearch()" aria-label="Submit search">Search</button>
+      <!-- Desktop Search with Live Autocomplete -->
+      <div class="nav-search-wrap" id="nav-search-wrap">
+        <div class="nav-search" role="search">
+          <i data-lucide="search" class="search-icon" aria-hidden="true"></i>
+          <input
+            type="text"
+            id="nav-search-input"
+            placeholder="Search textbooks, calculators, keyboards…"
+            aria-label="Search products"
+            role="combobox"
+            aria-autocomplete="list"
+            aria-expanded="false"
+            aria-controls="nav-search-suggestions"
+            autocomplete="off"
+          />
+          <button
+            type="button"
+            class="search-clear-btn hidden"
+            id="nav-search-clear"
+            onclick="clearSearchInput('desktop')"
+            aria-label="Clear search"
+            title="Clear search"
+          >
+            <i data-lucide="x"></i>
+          </button>
+          <button type="button" class="search-btn" onclick="handleSearch()" aria-label="Submit search">Search</button>
+        </div>
+        <div class="search-suggestions hidden" id="nav-search-suggestions" role="listbox" aria-label="Search suggestions"></div>
       </div>
 
       <!-- Desktop Nav Links -->
       <nav class="nav-links" id="nav-links" aria-label="Main navigation">
-        <a class="nav-link active" data-page="home"    onclick="navigate('home')"    role="button"><i data-lucide="home"></i> Home</a>
-        <a class="nav-link"        data-page="explore" onclick="navigate('explore')" role="button"><i data-lucide="compass"></i> Explore</a>
-        <a class="nav-link"        data-page="sell"    onclick="navigate('sell')"    role="button"><i data-lucide="plus-circle"></i> Sell</a>
-        <a class="nav-link"        data-page="wishlist" onclick="navigate('wishlist')" role="button">
-          <i data-lucide="heart"></i> Wishlist
-          <span class="badge" id="wishlist-badge" aria-live="polite">0</span>
+        <a class="nav-link active" data-page="home" onclick="navigate('home')" role="button" tabindex="0">
+          <i data-lucide="home"></i> <span>Home</span>
         </a>
-        <a class="nav-link"        data-page="profile" onclick="navigate('profile')" role="button"><i data-lucide="user"></i> Profile</a>
+        <a class="nav-link" data-page="explore" onclick="navigate('explore')" role="button" tabindex="0">
+          <i data-lucide="compass"></i> <span>Explore</span>
+        </a>
+        <a class="nav-link" data-page="sell" onclick="navigate('sell')" role="button" tabindex="0">
+          <i data-lucide="plus-circle"></i> <span>Sell</span>
+        </a>
+        <a class="nav-link" data-page="wishlist" onclick="navigate('wishlist')" role="button" tabindex="0">
+          <i data-lucide="heart"></i> <span>Wishlist</span>
+          <span class="badge" id="wishlist-badge" aria-live="polite" style="display:none;">0</span>
+        </a>
+        <a class="nav-link" data-page="inbox" onclick="navigate('inbox')" role="button" tabindex="0">
+          <i data-lucide="message-square"></i> <span>Inbox</span>
+          <span class="badge" id="inbox-badge" aria-live="polite" style="display:none;">0</span>
+        </a>
+        <a class="nav-link" data-page="profile" onclick="navigate('profile')" role="button" tabindex="0">
+          <i data-lucide="user"></i> <span>Profile</span>
+        </a>
+        <button
+          type="button"
+          class="theme-toggle-btn"
+          id="theme-toggle-desktop"
+          onclick="toggleTheme()"
+          aria-label="Switch theme"
+          title="Toggle light/dark mode"
+        >
+          <i data-lucide="moon" class="theme-icon-moon"></i>
+          <i data-lucide="sun" class="theme-icon-sun"></i>
+        </button>
       </nav>
 
-      <!-- Mobile Hamburger -->
-      <button class="hamburger" id="hamburger" onclick="toggleMobileMenu()" aria-label="Toggle navigation menu" aria-expanded="false">
-        <span></span><span></span><span></span>
-      </button>
+      <!-- Mobile Controls -->
+      <div class="nav-mobile-actions">
+        <button
+          type="button"
+          class="theme-toggle-btn"
+          id="theme-toggle-mobile"
+          onclick="toggleTheme()"
+          aria-label="Switch theme"
+          title="Toggle light/dark mode"
+        >
+          <i data-lucide="moon" class="theme-icon-moon"></i>
+          <i data-lucide="sun" class="theme-icon-sun"></i>
+        </button>
+        <button class="hamburger" id="hamburger" onclick="toggleMobileMenu()" aria-label="Toggle navigation menu" aria-expanded="false">
+          <span></span><span></span><span></span>
+        </button>
+      </div>
     </div>
 
     <!-- Mobile Menu -->
     <div class="mobile-menu" id="mobile-menu" aria-hidden="true">
-      <div class="mobile-search">
-        <i data-lucide="search" aria-hidden="true"></i>
-        <input type="text" id="mobile-search-input" placeholder="Search products…" aria-label="Search products" />
-        <button onclick="handleMobileSearch()">Go</button>
+      <div class="mobile-search-wrap" id="mobile-search-wrap">
+        <div class="mobile-search">
+          <i data-lucide="search" aria-hidden="true"></i>
+          <input
+            type="text"
+            id="mobile-search-input"
+            placeholder="Search products…"
+            aria-label="Search products"
+            role="combobox"
+            aria-autocomplete="list"
+            aria-expanded="false"
+            aria-controls="mobile-search-suggestions"
+            autocomplete="off"
+          />
+          <button
+            type="button"
+            class="search-clear-btn hidden"
+            id="mobile-search-clear"
+            onclick="clearSearchInput('mobile')"
+            aria-label="Clear search"
+            title="Clear search"
+          >
+            <i data-lucide="x"></i>
+          </button>
+          <button type="button" class="mobile-search-go" onclick="handleMobileSearch()">Go</button>
+        </div>
+        <div class="search-suggestions hidden" id="mobile-search-suggestions" role="listbox" aria-label="Mobile search suggestions"></div>
       </div>
       <a class="mobile-nav-link" onclick="navigate('home');closeMobileMenu()"><i data-lucide="home"></i> Home</a>
       <a class="mobile-nav-link" onclick="navigate('explore');closeMobileMenu()"><i data-lucide="compass"></i> Explore</a>
       <a class="mobile-nav-link" onclick="navigate('sell');closeMobileMenu()"><i data-lucide="plus-circle"></i> Sell Item</a>
       <a class="mobile-nav-link" onclick="navigate('wishlist');closeMobileMenu()"><i data-lucide="heart"></i> Wishlist</a>
+      <a class="mobile-nav-link" onclick="navigate('inbox');closeMobileMenu()"><i data-lucide="message-square"></i> Inbox</a>
       <a class="mobile-nav-link" onclick="navigate('profile');closeMobileMenu()"><i data-lucide="user"></i> Profile</a>
+      <a class="mobile-nav-link" id="mobile-auth-link" onclick="closeMobileMenu(); UI.openAuthModal('signin')">
+        <i data-lucide="log-in"></i> <span>Sign In / Create Account</span>
+      </a>
     </div>
-  </nav>
+  </header>
 
   <!-- ══════════════════════════════════════════════
        PAGES
@@ -103,70 +189,67 @@
     ══════════════════════════════════ -->
     <div id="page-home" class="page active">
 
-      <!-- Hero -->
+      <!-- Clean Hero Section -->
       <section class="hero">
         <div class="hero-content">
           <div class="hero-badge">
-            <i data-lucide="zap"></i> LPU-exclusive marketplace
+            <i data-lucide="sparkles"></i> Campus Marketplace
           </div>
           <h1 class="hero-title">Your Campus.<br /><span class="gradient-text">Your Marketplace.</span></h1>
-          <p class="hero-subtitle">Buy, sell and exchange essentials with fellow LPU students. Save money on textbooks, electronics, furniture and more.</p>
-          <div class="hero-actions">
-            <button class="btn btn-primary btn-large" onclick="navigate('explore')">
-              <i data-lucide="compass"></i> Explore Products
-            </button>
-            <button class="btn btn-outline btn-large" onclick="navigate('sell')">
-              <i data-lucide="plus-circle"></i> List an Item
-            </button>
-          </div>
-          <div class="hero-stats">
-            <div class="stat">
-              <span class="stat-number">8,400+</span>
-              <span class="stat-label">LPU Students</span>
-            </div>
-            <div class="stat-divider"></div>
-            <div class="stat">
-              <span class="stat-number">3,200+</span>
-              <span class="stat-label">Products</span>
-            </div>
-            <div class="stat-divider"></div>
-            <div class="stat">
-              <span class="stat-number">1 Campus</span>
-              <span class="stat-label">Phagwara, Punjab</span>
-            </div>
-          </div>
-        </div>
-        <div class="hero-visual">
-          <div class="hero-card-stack">
-            <div class="floating-card card-1">
-              <img src="https://images.unsplash.com/photo-1509228468518-180dd4864904?w=120&h=90&fit=crop" alt="Textbook" />
-              <div>
-                <p class="fc-name">Engg. Maths</p>
-                <p class="fc-price">₹250</p>
+          <p class="hero-subtitle">Buy, sell and exchange essentials with people in your campus.</p>
+
+          <!-- Campus Selector + Primary Actions -->
+          <div class="hero-controls">
+            <div class="hero-campus-picker">
+              <label for="home-campus-select" class="hero-campus-label">Choose your campus</label>
+              <div class="campus-select-wrap">
+                <i data-lucide="map-pin" aria-hidden="true"></i>
+                <select id="home-campus-select" onchange="handleCampusChange(this.value)" aria-label="Choose your campus"></select>
               </div>
             </div>
-            <div class="floating-card card-2">
-              <img src="https://images.unsplash.com/photo-1587829741301-dc798b83add3?w=120&h=90&fit=crop" alt="Keyboard" />
+            <div class="hero-actions">
+              <button class="btn btn-primary btn-large" onclick="navigate('explore')">
+                <i data-lucide="compass"></i> Explore Products
+              </button>
+              <button class="btn btn-outline btn-large" onclick="navigate('sell')">
+                <i data-lucide="plus-circle"></i> List an Item
+              </button>
+            </div>
+          </div>
+
+          <div class="hero-highlights">
+            <div class="highlight-item">
+              <i data-lucide="message-circle" aria-hidden="true"></i>
               <div>
-                <p class="fc-name">Mech. Keyboard</p>
-                <p class="fc-price">₹900</p>
+                <strong>Private In-App Chat</strong>
+                <span>Message sellers securely before sharing contact details</span>
               </div>
             </div>
-            <div class="floating-card card-3">
-              <img src="https://images.unsplash.com/photo-1485965120184-e220f721d03e?w=120&h=90&fit=crop" alt="Bicycle" />
+            <div class="highlight-item">
+              <i data-lucide="map-pin" aria-hidden="true"></i>
               <div>
-                <p class="fc-name">MTB Bicycle</p>
-                <p class="fc-price">₹2,500</p>
+                <strong>On-Campus Pickup</strong>
+                <span>Meet at libraries, academic blocks, hostels, or gates</span>
+              </div>
+            </div>
+            <div class="highlight-item">
+              <i data-lucide="shield-check" aria-hidden="true"></i>
+              <div>
+                <strong>Community Moderation</strong>
+                <span>Report suspicious or misleading listings anytime</span>
               </div>
             </div>
           </div>
         </div>
       </section>
 
-      <!-- Campus Banner -->
-      <div class="campus-banner">
+      <!-- Active Campus Banner -->
+      <div class="campus-banner" id="campus-banner">
         <i data-lucide="map-pin"></i>
-        <span>Serving <strong>Lovely Professional University</strong>, Phagwara, Punjab — campus pickup only</span>
+        <span>
+          Browsing <strong id="active-campus-banner-name">Lovely Professional University</strong> ·
+          <span id="active-campus-banner-location">Phagwara, Punjab, India</span>
+        </span>
       </div>
 
       <!-- Categories -->
@@ -178,13 +261,28 @@
         <div class="category-grid" id="home-categories"></div>
       </section>
 
+      <!-- Recently Viewed (latest 10, persisted in localStorage) -->
+      <section class="section hidden" id="recent-viewed-section">
+        <div class="section-header">
+          <h2 class="section-title">Recently Viewed</h2>
+          <button type="button" class="clear-btn" onclick="clearRecentlyViewed()">Clear history</button>
+        </div>
+        <div class="products-grid" id="recent-viewed-products"></div>
+      </section>
+
       <!-- Featured -->
-      <section class="section">
+      <section class="section" id="featured-section">
         <div class="section-header">
           <h2 class="section-title">Featured Listings</h2>
           <a class="section-link" onclick="navigate('explore')">View all <i data-lucide="arrow-right"></i></a>
         </div>
         <div class="products-grid" id="featured-products"></div>
+        <div class="empty-marketplace-card hidden" id="featured-empty">
+          <i data-lucide="sparkles"></i>
+          <h3>No featured listings yet</h3>
+          <p>Highlighted items from your campus marketplace will appear here.</p>
+          <button class="btn btn-outline" onclick="navigate('sell')">Be the first to list an item</button>
+        </div>
       </section>
 
       <!-- Recently Added -->
@@ -194,6 +292,14 @@
           <a class="section-link" onclick="navigate('explore')">View all <i data-lucide="arrow-right"></i></a>
         </div>
         <div class="products-grid" id="recent-products"></div>
+        <div class="empty-marketplace-card hidden" id="recent-empty">
+          <i data-lucide="package-open"></i>
+          <h3>No listings on this campus yet</h3>
+          <p>Kick off your campus marketplace by posting textbooks, electronics, or room essentials.</p>
+          <button class="btn btn-primary" onclick="navigate('sell')">
+            <i data-lucide="plus-circle"></i> Be the first to list an item
+          </button>
+        </div>
       </section>
 
       <!-- Promo Banner -->
@@ -201,12 +307,12 @@
         <div class="promo-content">
           <div class="promo-text">
             <h2>Got items gathering dust?</h2>
-            <p>Turn your unused textbooks, gadgets and hostel essentials into cash. Listing is free, fast and takes under 2 minutes.</p>
+            <p>Turn unused textbooks, electronics, furniture, and everyday essentials into extra value for someone on campus.</p>
             <button class="btn btn-white btn-large" onclick="navigate('sell')">
               <i data-lucide="tag"></i> Start Selling Today
             </button>
           </div>
-          <div class="promo-illustration">
+          <div class="promo-illustration" aria-hidden="true">
             <div class="promo-icons">
               <div class="p-icon"><i data-lucide="book-open"></i></div>
               <div class="p-icon"><i data-lucide="monitor"></i></div>
@@ -224,16 +330,15 @@
             <div class="nav-logo" style="margin-bottom:1rem;">
               <div class="logo-icon"><i data-lucide="shopping-bag"></i></div>
               <span class="logo-text">Campus<span class="logo-accent">Kart</span></span>
-              <span class="lpu-tag lpu-tag--white">LPU</span>
             </div>
-            <p>The official student marketplace for Lovely Professional University. Buy, sell and exchange with confidence.</p>
-            <p style="margin-top:0.75rem;font-size:0.8125rem;opacity:0.6;">Phagwara, Punjab, India</p>
+            <p>A multi-campus marketplace platform for buying, selling, and exchanging essentials within your campus community.</p>
           </div>
           <div class="footer-links">
             <h4>Marketplace</h4>
             <a onclick="navigate('explore')">Browse Products</a>
             <a onclick="navigate('sell')">List an Item</a>
             <a onclick="navigate('wishlist')">My Wishlist</a>
+            <a onclick="navigate('inbox')">Inbox</a>
           </div>
           <div class="footer-links">
             <h4>Categories</h4>
@@ -243,15 +348,14 @@
             <a onclick="filterCategory('Sports')">Sports</a>
           </div>
           <div class="footer-links">
-            <h4>Campus</h4>
-            <a href="#" onclick="return false;">Safety Tips</a>
-            <a href="#" onclick="return false;">How it Works</a>
-            <a href="#" onclick="return false;">FAQ</a>
+            <h4>Account</h4>
+            <a onclick="navigate('profile')">Profile &amp; Settings</a>
+            <a onclick="UI.openAuthModal('signin')">Sign In</a>
+            <a onclick="UI.openAuthModal('signup')">Create Account</a>
           </div>
         </div>
         <div class="footer-bottom">
-          <p>© 2026 CampusKart · Built for LPU students ❤️</p>
-          <p>Demo prototype for AWS Hackathon · All data is stored locally in your browser</p>
+          <p>© 2026 CampusKart · Your Campus. Your Marketplace.</p>
         </div>
       </footer>
     </div>
@@ -270,6 +374,11 @@
           </div>
 
           <div class="filter-group">
+            <h4>Choose your campus</h4>
+            <select id="explore-campus-filter" class="filter-select" onchange="applyFilters()" aria-label="Filter by campus"></select>
+          </div>
+
+          <div class="filter-group">
             <h4>Category</h4>
             <div class="filter-options" id="category-filter-options"></div>
           </div>
@@ -277,10 +386,10 @@
           <div class="filter-group">
             <h4>Condition</h4>
             <div class="filter-options">
-              <label class="filter-opt"><input type="checkbox" value="New"      onchange="applyFilters()" class="condition-filter" /> <span>New</span></label>
+              <label class="filter-opt"><input type="checkbox" value="New" onchange="applyFilters()" class="condition-filter" /> <span>New</span></label>
               <label class="filter-opt"><input type="checkbox" value="Like New" onchange="applyFilters()" class="condition-filter" /> <span>Like New</span></label>
-              <label class="filter-opt"><input type="checkbox" value="Good"     onchange="applyFilters()" class="condition-filter" /> <span>Good</span></label>
-              <label class="filter-opt"><input type="checkbox" value="Used"     onchange="applyFilters()" class="condition-filter" /> <span>Used</span></label>
+              <label class="filter-opt"><input type="checkbox" value="Good" onchange="applyFilters()" class="condition-filter" /> <span>Good</span></label>
+              <label class="filter-opt"><input type="checkbox" value="Used" onchange="applyFilters()" class="condition-filter" /> <span>Used</span></label>
             </div>
           </div>
 
@@ -325,9 +434,12 @@
 
           <div class="empty-state hidden" id="explore-empty">
             <i data-lucide="search-x"></i>
-            <h3>No products found</h3>
-            <p>Try different filters or a broader search term</p>
-            <button class="btn btn-primary" onclick="clearFilters()">Clear Filters</button>
+            <h3 id="explore-empty-title">No products found</h3>
+            <p id="explore-empty-desc">Try different keywords, check spelling, or reset your filters.</p>
+            <div style="display:flex;gap:0.75rem;justify-content:center;flex-wrap:wrap;">
+              <button class="btn btn-outline" onclick="clearFilters()">Clear All Filters</button>
+              <button class="btn btn-primary" onclick="navigate('sell')">Be the first to list an item</button>
+            </div>
           </div>
         </div>
       </div>
@@ -347,7 +459,7 @@
       <div class="sell-container">
         <div class="sell-header">
           <h1>List Your Item</h1>
-          <p>Fill in the details to list your item on CampusKart for LPU students</p>
+          <p>Fill in the details to publish an item in your campus marketplace</p>
         </div>
 
         <div class="sell-layout">
@@ -360,7 +472,7 @@
                 <div class="form-group">
                   <label for="f-title">Product Title *</label>
                   <input type="text" id="f-title" placeholder="e.g. Engineering Mathematics by R.D. Sharma" required maxlength="80" />
-                  <span class="form-hint">Be specific – good titles get more views</span>
+                  <span class="form-hint">Be specific — good titles get more views</span>
                 </div>
 
                 <div class="form-row">
@@ -398,7 +510,7 @@
                   <div class="form-group">
                     <label for="f-original-price">Original Price (₹)</label>
                     <input type="number" id="f-original-price" placeholder="800" min="1" />
-                    <span class="form-hint">Shows discount to buyers</span>
+                    <span class="form-hint">Optional — shows discount to buyers</span>
                   </div>
                 </div>
 
@@ -409,36 +521,32 @@
                 </div>
               </div>
 
-              <!-- Seller Info -->
+              <!-- Campus & Pickup -->
               <div class="form-section">
-                <h3><i data-lucide="user"></i> Seller Information</h3>
+                <h3><i data-lucide="map-pin"></i> Campus &amp; Pickup</h3>
                 <div class="form-row">
                   <div class="form-group">
-                    <label for="f-seller">Your Name *</label>
-                    <input type="text" id="f-seller" placeholder="Rahul Sharma" required />
+                    <label for="f-campus">Choose your campus *</label>
+                    <select id="f-campus" required></select>
                   </div>
                   <div class="form-group">
-                    <label>University</label>
-                    <div class="fixed-field">
-                      <i data-lucide="building-2"></i>
-                      <span>Lovely Professional University (LPU)</span>
-                    </div>
+                    <label for="f-pickup">Campus Pickup Location *</label>
+                    <select id="f-pickup" required>
+                      <option value="">Select pickup point</option>
+                      <option>University Main Gate</option>
+                      <option>Academic Block</option>
+                      <option>Library Block</option>
+                      <option>Food Court</option>
+                      <option>Hostel</option>
+                      <option>Sports Complex</option>
+                      <option>Other</option>
+                    </select>
                   </div>
                 </div>
-
                 <div class="form-group">
-                  <label for="f-pickup">Campus Pickup Location *</label>
-                  <select id="f-pickup" required>
-                    <option value="">Select pickup point</option>
-                    <option>University Main Gate</option>
-                    <option>Academic Block</option>
-                    <option>Library Block</option>
-                    <option>Food Court</option>
-                    <option>Hostel</option>
-                    <option>Sports Complex</option>
-                    <option>Other</option>
-                  </select>
-                  <span class="form-hint">Where can the buyer meet you on campus?</span>
+                  <label for="f-seller">Seller Display Name</label>
+                  <input type="text" id="f-seller" placeholder="Uses your signed-in profile name" readonly />
+                  <span class="form-hint" id="sell-seller-hint">Manage your display name and optional phone call consent in Profile settings.</span>
                 </div>
               </div>
 
@@ -452,7 +560,7 @@
                     <span>JPG, PNG or WEBP · Max 5 MB</span>
                   </div>
                   <img id="image-preview" class="hidden" alt="Image preview" />
-                  <input type="file" id="f-image" accept="image/*" onchange="previewImage(event)" hidden aria-label="Choose image file" />
+                  <input type="file" id="f-image" accept="image/jpeg,image/png,image/webp" onchange="previewImage(event)" hidden aria-label="Choose image file" />
                 </div>
                 <button type="button" class="btn btn-ghost" onclick="clearImage()" id="clear-image-btn" style="display:none;margin-top:0.75rem;">
                   <i data-lucide="x"></i> Remove image
@@ -465,57 +573,100 @@
             </form>
           </div>
 
-          <!-- AI Panel -->
+          <!-- Smart Helper Panel -->
           <div class="ai-assistant-panel">
             <div class="ai-panel-header">
-              <div class="ai-badge"><i data-lucide="sparkles"></i> AI Assistant</div>
-              <h3>Smart Pricing Tool</h3>
-              <p>Get a suggested resale price and auto-generated description</p>
-              <p class="ai-disclaimer">Rule-based simulation — not connected to any AI API</p>
+              <div class="ai-badge"><i data-lucide="sparkles"></i> AI Listing Helper</div>
+              <h3>Smart Listing Helper</h3>
+              <p>Generate a description, estimated price range &amp; selling tips</p>
+              <p class="ai-disclaimer" id="ai-mode-disclaimer">Estimates only — review and edit every suggestion before publishing.</p>
             </div>
 
             <div class="ai-form">
               <div class="form-group">
-                <label for="ai-product">Product Name</label>
-                <input type="text" id="ai-product" placeholder="e.g. Casio FX-991EX" />
+                <label for="ai-product">Product Title *</label>
+                <input type="text" id="ai-product" placeholder="e.g. Casio FX-991EX Calculator" maxlength="80" />
               </div>
+
+              <div class="ai-form-row">
+                <div class="form-group">
+                  <label for="ai-category">Category *</label>
+                  <select id="ai-category">
+                    <option value="">Select category</option>
+                    <option>Books</option>
+                    <option>Electronics</option>
+                    <option>Stationery</option>
+                    <option>Furniture</option>
+                    <option>Sports</option>
+                    <option>Hostel Essentials</option>
+                    <option>Clothing</option>
+                    <option>Other</option>
+                  </select>
+                </div>
+                <div class="form-group">
+                  <label for="ai-condition">Condition *</label>
+                  <select id="ai-condition">
+                    <option value="">Select condition</option>
+                    <option>New</option>
+                    <option>Like New</option>
+                    <option>Good</option>
+                    <option>Used</option>
+                  </select>
+                </div>
+              </div>
+
+              <div class="ai-form-row">
+                <div class="form-group">
+                  <label for="ai-price">Target Price (₹)</label>
+                  <input type="number" id="ai-price" placeholder="Optional" min="1" max="10000000" />
+                </div>
+                <div class="form-group">
+                  <label for="ai-original">Original Price (₹)</label>
+                  <input type="number" id="ai-original" placeholder="Optional" min="1" max="10000000" />
+                </div>
+              </div>
+
               <div class="form-group">
-                <label for="ai-condition">Condition</label>
-                <select id="ai-condition">
-                  <option value="">Select condition</option>
-                  <option>New</option>
-                  <option>Like New</option>
-                  <option>Good</option>
-                  <option>Used</option>
-                </select>
+                <label for="ai-details">Optional Details</label>
+                <textarea id="ai-details" rows="2" placeholder="Age, wear and tear, edition, or included accessories…" maxlength="300"></textarea>
+                <span class="char-count" id="ai-details-char">0 / 300</span>
               </div>
-              <div class="form-group">
-                <label for="ai-original">Original Purchase Price (₹)</label>
-                <input type="number" id="ai-original" placeholder="1200" min="1" />
-              </div>
-              <button class="btn btn-primary btn-full" onclick="runAiAssistant()">
+
+              <div class="ai-status-banner hidden" id="ai-status-banner" role="status" aria-live="polite"></div>
+
+              <button type="button" class="btn btn-primary btn-full" id="ai-generate-btn" onclick="runAiAssistant()">
                 <i data-lucide="sparkles"></i> Generate Suggestion
               </button>
             </div>
 
             <div class="ai-result hidden" id="ai-result">
               <div class="ai-price-suggestion">
-                <span class="ai-label">Suggested Resale Price</span>
+                <span class="ai-label">Estimated Price Range</span>
                 <span class="ai-price" id="ai-suggested-price">₹0</span>
                 <span class="ai-discount" id="ai-discount-pct"></span>
+                <p class="ai-reasoning hidden" id="ai-reasoning-text"></p>
+                <div class="ai-price-edit">
+                  <label for="ai-suggested-price-input">Asking price to apply (₹, editable)</label>
+                  <input type="number" id="ai-suggested-price-input" min="1" max="10000000" />
+                </div>
+                <p class="ai-estimate-note" id="ai-estimate-note">
+                  <i data-lucide="info"></i>
+                  <span>Estimate only based on your inputs — not a verified market price.</span>
+                </p>
               </div>
               <div class="ai-desc-box">
-                <span class="ai-label">Generated Description</span>
-                <p id="ai-description-text"></p>
+                <label class="ai-label" for="ai-description-text">Suggested Description (Editable)</label>
+                <textarea id="ai-description-text" rows="4" maxlength="500" placeholder="Review and edit description before applying…"></textarea>
+                <span class="char-count" id="ai-desc-char">0 / 500</span>
               </div>
-              <button class="btn btn-outline btn-full" onclick="useAiSuggestion()">
+              <button type="button" class="btn btn-outline btn-full" onclick="useAiSuggestion()">
                 <i data-lucide="copy"></i> Use this suggestion
               </button>
             </div>
 
             <div class="ai-tips">
-              <h4><i data-lucide="lightbulb"></i> Selling Tips</h4>
-              <ul>
+              <h4><i data-lucide="lightbulb"></i> <span id="ai-tips-heading">Selling Tips</span></h4>
+              <ul id="ai-tips-list">
                 <li>Add clear photos in good lighting</li>
                 <li>Mention edition and author for books</li>
                 <li>Include accessories in the listing</li>
@@ -541,93 +692,177 @@
         <div class="empty-state hidden" id="wishlist-empty">
           <i data-lucide="heart-off"></i>
           <h3>Your wishlist is empty</h3>
-          <p>Browse products and tap the ♥ icon to save items here</p>
+          <p>Browse products and tap the heart icon to save items here</p>
           <button class="btn btn-primary" onclick="navigate('explore')">Browse Products</button>
         </div>
       </div>
     </div>
 
     <!-- ══════════════════════════════════
-         PAGE: PROFILE
+         PAGE: INBOX & CHAT
+    ══════════════════════════════════ -->
+    <div id="page-inbox" class="page">
+      <div class="inbox-container">
+        <div class="inbox-page-header">
+          <div>
+            <h1><i data-lucide="message-square"></i> Inbox</h1>
+            <p id="inbox-subtitle">Private buyer–seller conversations</p>
+          </div>
+        </div>
+
+        <div class="inbox-auth-gate hidden" id="inbox-auth-gate">
+          <i data-lucide="lock"></i>
+          <h3>Sign in to view your messages</h3>
+          <p>In-app chat keeps conversations private between buyer and seller.</p>
+          <button class="btn btn-primary" onclick="UI.openAuthModal('signin')">Sign In</button>
+        </div>
+
+        <div class="inbox-layout" id="inbox-layout">
+          <aside class="inbox-threads" id="inbox-threads" aria-label="Conversations">
+            <div class="inbox-threads-header">
+              <h2>Conversations</h2>
+            </div>
+            <div class="inbox-threads-list" id="inbox-threads-list"></div>
+          </aside>
+
+          <section class="inbox-chat-pane" id="inbox-chat-pane" aria-label="Chat messages">
+            <div class="chat-empty-state" id="chat-empty-state">
+              <i data-lucide="messages-square"></i>
+              <h3>Select a conversation</h3>
+              <p>Choose a thread on the left or click "Chat with Seller" on any active listing.</p>
+            </div>
+
+            <div class="chat-active-view hidden" id="chat-active-view">
+              <div class="chat-header" id="chat-header"></div>
+              <div class="chat-status-banner hidden" id="chat-status-banner"></div>
+              <div class="chat-messages" id="chat-messages" aria-live="polite"></div>
+              <form class="chat-composer" id="chat-composer" onsubmit="handleSendMessage(event)">
+                <input
+                  type="text"
+                  id="chat-message-input"
+                  placeholder="Write a message…"
+                  maxlength="1000"
+                  autocomplete="off"
+                />
+                <button type="submit" class="btn btn-primary" id="chat-send-btn">
+                  <i data-lucide="send"></i> Send
+                </button>
+              </form>
+            </div>
+          </section>
+        </div>
+      </div>
+    </div>
+
+    <!-- ══════════════════════════════════
+         PAGE: PROFILE & SELLER DASHBOARD
     ══════════════════════════════════ -->
     <div id="page-profile" class="page">
       <div class="profile-container">
 
-        <!-- Profile Card -->
-        <div class="profile-card">
-          <div class="profile-avatar-wrapper">
-            <div class="profile-avatar" id="profile-avatar-initials">DS</div>
-            <div class="avatar-badge"><i data-lucide="check-circle"></i></div>
-          </div>
-          <div class="profile-info">
-            <h2 id="profile-name">Demo Student</h2>
-            <p id="profile-college">
-              <i data-lucide="building-2"></i> LPU, Phagwara
-            </p>
-            <p class="profile-join"><i data-lucide="calendar"></i> Member since Jan 2026</p>
-            <span class="demo-verified-badge" style="margin-top:0.5rem;display:inline-flex;">Demo Verified Student</span>
-          </div>
-          <div class="profile-stats-row">
-            <div class="p-stat">
-              <span class="p-stat-num" id="stat-listed">0</span>
-              <span class="p-stat-label">Listed</span>
-            </div>
-            <div class="p-stat">
-              <span class="p-stat-num" id="stat-wishlist">0</span>
-              <span class="p-stat-label">Saved</span>
-            </div>
-            <div class="p-stat">
-              <span class="p-stat-num">4.9</span>
-              <span class="p-stat-label">Rating</span>
-            </div>
+        <div class="profile-auth-gate hidden" id="profile-auth-gate">
+          <i data-lucide="user"></i>
+          <h3>Sign in to manage your profile</h3>
+          <p>Update your campus, contact preferences, and manage your listings.</p>
+          <div style="display:flex;gap:0.75rem;justify-content:center;flex-wrap:wrap;">
+            <button class="btn btn-primary" onclick="UI.openAuthModal('signin')">Sign In</button>
+            <button class="btn btn-outline" onclick="UI.openAuthModal('signup')">Create Account</button>
           </div>
         </div>
 
-        <!-- Account Info -->
-        <div class="profile-edit-section card">
-          <h3><i data-lucide="edit-3"></i> Account Information</h3>
-          <div class="form-row">
-            <div class="form-group">
-              <label for="edit-name">Full Name</label>
-              <input type="text" id="edit-name" value="Demo Student" />
+        <div id="profile-authenticated-content" class="hidden">
+          <!-- Profile Card -->
+          <div class="profile-card">
+            <div class="profile-avatar-wrapper">
+              <div class="profile-avatar" id="profile-avatar-initials">CM</div>
             </div>
-            <div class="form-group">
-              <label>University</label>
-              <div class="fixed-field">
-                <i data-lucide="building-2"></i>
-                <span>Lovely Professional University (LPU)</span>
+            <div class="profile-info">
+              <h2 id="profile-name">CampusKart Member</h2>
+              <p id="profile-campus-display">
+                <i data-lucide="map-pin"></i>
+                <span>Lovely Professional University<br /><small>Phagwara, Punjab, India</small></span>
+              </p>
+              <p class="profile-join" id="profile-join-display"><i data-lucide="calendar"></i> Member since 2026</p>
+            </div>
+            <div class="profile-stats-row">
+              <div class="p-stat">
+                <span class="p-stat-num" id="stat-listed">0</span>
+                <span class="p-stat-label">My Listings</span>
+              </div>
+              <div class="p-stat">
+                <span class="p-stat-num" id="stat-wishlist">0</span>
+                <span class="p-stat-label">Wishlist</span>
+              </div>
+              <div class="p-stat">
+                <span class="p-stat-num" id="stat-chats">0</span>
+                <span class="p-stat-label">Chats</span>
               </div>
             </div>
           </div>
-          <div class="form-row">
-            <div class="form-group">
-              <label>Email (Demo)</label>
-              <input type="email" id="profile-email-display" value="demo@lpu.in" readonly />
-            </div>
-            <div class="form-group">
-              <label>Phone (Demo)</label>
-              <input type="tel" value="+91 98765 XXXXX" readonly />
-            </div>
-          </div>
-          <button class="btn btn-primary" onclick="saveProfile()">
-            <i data-lucide="save"></i> Save Changes
-          </button>
-        </div>
 
-        <!-- My Listings -->
-        <div class="profile-listings-section">
-          <div class="section-header">
-            <h3>My Listings</h3>
-            <button class="btn btn-outline" onclick="navigate('sell')">
-              <i data-lucide="plus"></i> Add New
+          <!-- Account & Contact Preferences -->
+          <div class="profile-edit-section card">
+            <div class="section-header" style="margin-bottom:1.25rem;">
+              <h3 style="margin-bottom:0;"><i data-lucide="settings"></i> Account Settings</h3>
+              <button type="button" class="btn btn-ghost" id="btn-signout" onclick="handleSignOut()">
+                <i data-lucide="log-out"></i> Sign Out
+              </button>
+            </div>
+
+            <div class="form-row">
+              <div class="form-group">
+                <label for="edit-name">Full Name *</label>
+                <input type="text" id="edit-name" maxlength="100" placeholder="Your display name" />
+              </div>
+              <div class="form-group">
+                <label for="edit-campus">Choose your campus *</label>
+                <select id="edit-campus"></select>
+              </div>
+            </div>
+
+            <div class="form-row">
+              <div class="form-group">
+                <label for="profile-email-display">Email</label>
+                <input type="email" id="profile-email-display" readonly />
+                <span class="form-hint">Your email is private and never shown publicly.</span>
+              </div>
+              <div class="form-group">
+                <label for="edit-phone">Optional Phone Number</label>
+                <input type="tel" id="edit-phone" maxlength="20" placeholder="+91 98765 43210" />
+                <span class="form-hint">Never required. Only shared with signed-in buyers on active listings if calling is enabled below.</span>
+              </div>
+            </div>
+
+            <div class="toggle-setting-row">
+              <label class="switch-label" for="edit-allow-calls">
+                <input type="checkbox" id="edit-allow-calls" onchange="handleAllowCallsToggle()" />
+                <div>
+                  <strong>Allow phone calls</strong>
+                  <span>Show a "Call Seller" button on your active listings (requires a valid phone number above). Chat always stays enabled.</span>
+                </div>
+              </label>
+            </div>
+
+            <button type="button" class="btn btn-primary" onclick="saveProfile()">
+              <i data-lucide="save"></i> Save Changes
             </button>
           </div>
-          <div class="products-grid" id="profile-listings"></div>
-          <div class="empty-state hidden" id="profile-listings-empty">
-            <i data-lucide="package-open"></i>
-            <h3>No listings yet</h3>
-            <p>Start selling your unused items to fellow LPU students</p>
-            <button class="btn btn-primary" onclick="navigate('sell')">List an Item</button>
+
+          <!-- Seller Dashboard: My Listings -->
+          <div class="profile-listings-section">
+            <div class="section-header">
+              <h3><i data-lucide="package"></i> Seller Dashboard — My Listings</h3>
+              <button class="btn btn-outline" onclick="navigate('sell')">
+                <i data-lucide="plus"></i> Add New
+              </button>
+            </div>
+            <div class="seller-listings-grid" id="profile-listings"></div>
+            <div class="empty-state hidden" id="profile-listings-empty">
+              <i data-lucide="package-open"></i>
+              <h3>No listings yet</h3>
+              <p>Start selling unused items in your campus marketplace</p>
+              <button class="btn btn-primary" onclick="navigate('sell')">Be the first to list an item</button>
+            </div>
           </div>
         </div>
 
@@ -640,11 +875,11 @@
        MODALS
   ══════════════════════════════════════════════ -->
 
-  <!-- Contact Modal -->
+  <!-- Contact / Call Modal -->
   <div class="modal-overlay hidden" id="contact-modal" role="dialog" aria-modal="true" aria-labelledby="contact-modal-heading">
     <div class="modal">
       <div class="modal-header">
-        <h3 id="contact-modal-heading"><i data-lucide="message-circle"></i> Contact Seller</h3>
+        <h3 id="contact-modal-heading"><i data-lucide="phone"></i> <span id="contact-modal-title">Contact Seller</span></h3>
         <button class="modal-close" onclick="closeModal('contact-modal')" aria-label="Close modal"><i data-lucide="x"></i></button>
       </div>
       <div class="modal-body" id="contact-modal-body"></div>
@@ -656,7 +891,7 @@
     <div class="modal">
       <div class="modal-header">
         <h3 id="report-modal-heading">
-          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" style="vertical-align:middle;margin-right:6px;"><path d="M4 15s1-1 4-1 5 2 8 2 4-1 4-1V3s-1 1-4 1-5-2-8-2-4 1-4 1z"/><line x1="4" y1="22" x2="4" y2="15"/></svg>
+          <i data-lucide="flag"></i>
           <span id="report-modal-title">Report Listing</span>
         </h3>
         <button class="modal-close" onclick="closeModal('report-modal')" aria-label="Close modal"><i data-lucide="x"></i></button>
@@ -671,5 +906,3 @@
   <script src="script.js"></script>
 </body>
 </html>
-
-    

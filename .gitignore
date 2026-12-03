@@ -155,3 +155,37 @@ vite.config.ts.timestamp-*
 .nx/cache
 .nx/workspace-data
 .nx/migrate-runs
+
+# AWS SAM & Serverless Build Artifacts
+.aws-sam/
+packaged.yaml
+samconfig.local.toml
+
+# Supabase CLI Local State & Temp Files
+.supabase/
+supabase/.temp/
+supabase/.branches/
+
+# Environment Variants, Secrets, Keys & Tokens
+.env.local
+.env.*.local
+.secrets/
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
+*.token
+*.secret
+*.secret.*
+*credentials*.json
+*service-account*.json
+
+# OS & Editor Artifacts
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/
+*.swp
+*.tmp
