@@ -1,0 +1,29 @@
+# AWS SAM deployment configuration for CampusKart
+# =====================================================================
+# Run `sam deploy --guided` once to fill in your values,
+# or edit this file directly after reading docs/AWS_SETUP.md.
+
+version = 0.1
+
+# ─── Development environment ─────────────────────────────────────
+[dev.deploy.parameters]
+stack_name         = "campuskart-dev"
+region             = "ap-south-1"
+confirm_changeset  = true
+capabilities       = "CAPABILITY_IAM"
+resolve_s3         = true
+
+# Replace "*" with your actual frontend URL when you serve it
+parameter_overrides = "Stage=dev AllowedOrigin=*"
+
+# ─── Production environment ──────────────────────────────────────
+[prod.deploy.parameters]
+stack_name         = "campuskart-prod"
+region             = "ap-south-1"
+confirm_changeset  = true
+capabilities       = "CAPABILITY_IAM"
+resolve_s3         = true
+
+# Replace with your real production domain!
+# e.g. AllowedOrigin=https://campuskart.example.com
+parameter_overrides = "Stage=prod AllowedOrigin=*"

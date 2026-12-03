@@ -1,0 +1,749 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Transform: AWS::Serverless-2016-10-31
+
+Description: >
+  CampusKart — LPU Student Marketplace
+  Serverless backend using API Gateway, Lambda, DynamoDB,
+  Cognito, and S3.
+
+# ─────────────────────────────────────────────────────
+# GLOBAL DEFAULTS  (apply to all Lambda functions)
+# ─────────────────────────────────────────────────────
+Globals:
+  Function:
+    Runtime:      nodejs22.x
+    Timeout:      15          # seconds
+    MemorySize:   256         # MB (increase only if needed)
+    Environment:
+      Variables:
+        # Injected at deploy time from samconfig.toml or --parameter-overrides
+        USERS_TABLE:      !Ref UsersTable
+        LISTINGS_TABLE:   !Ref ListingsTable
+        WISHLISTS_TABLE:  !Ref WishlistsTable
+        REPORTS_TABLE:    !Ref ReportsTable
+        S3_BUCKET:        !Ref ImagesBucket
+        COGNITO_USER_POOL_ID: !Ref CognitoUserPool
+        AWS_NODEJS_CONNECTION_REUSE_ENABLED: "1"   # reuse HTTP connections to AWS services
+        BEDROCK_ENABLED:  "false"                  # flip to "true" after Bedrock setup
+        ALLOWED_ORIGIN:   !Ref AllowedOrigin       # your frontend URL for CORS
+    Layers:
+      - !Ref DependenciesLayer
+
+# ─────────────────────────────────────────────────────
+# PARAMETERS  (provided at deploy time)
+# ─────────────────────────────────────────────────────
+Parameters:
+  Stage:
+    Type:    String
+    Default: dev
+    AllowedValues: [dev, prod]
+    Description: Deployment stage (dev or prod)
+
+  AllowedOrigin:
+    Type:    String
+    Default: "*"
+    Description: >
+      Frontend origin for CORS. In production set this to your
+      actual domain e.g. https://campuskart.example.com
+      Use * only for local development.
+
+# ─────────────────────────────────────────────────────
+# RESOURCES
+# ─────────────────────────────────────────────────────
+Resources:
+
+  # ════════════════════════════════════════════════════
+  # COGNITO USER POOL
+  # ════════════════════════════════════════════════════
+  CognitoUserPool:
+    Type: AWS::Cognito::UserPool
+    Properties:
+      UserPoolName: !Sub "campuskart-users-${Stage}"
+
+      # Allow sign-in by email address
+      UsernameAttributes:
+        - email
+      AutoVerifiedAttributes:
+        - email
+
+      # Password policy
+      Policies:
+        PasswordPolicy:
+          MinimumLength:        8
+          RequireUppercase:     true
+          RequireLowercase:     true
+          RequireNumbers:       true
+          RequireSymbols:       false
+          TemporaryPasswordValidityDays: 7
+
+      # Standard and custom user attributes
+      Schema:
+        - Name:     email
+          Required: true
+          Mutable:  false
+        - Name:     name
+          Required: true
+          Mutable:  true
+        - Name:     custom:university
+          AttributeDataType: String
+          Mutable:  true
+          StringAttributeConstraints:
+            MinLength: "1"
+            MaxLength: "100"
+
+      # Email verification message
+      EmailVerificationSubject: "CampusKart – Verify your email"
+      EmailVerificationMessage: >
+        Welcome to CampusKart!
+        Your verification code is {####}.
+        It expires in 24 hours.
+
+      # Account recovery via email
+      AccountRecoverySetting:
+        RecoveryMechanisms:
+          - Name:     verified_email
+            Priority: 1
+
+      # Admin groups (CampusKart admins)
+      # Groups are created separately below
+
+  # Cognito App Client (no secret – used by browser JS)
+  CognitoUserPoolClient:
+    Type: AWS::Cognito::UserPoolClient
+    Properties:
+      ClientName:  campuskart-web-client
+      UserPoolId:  !Ref CognitoUserPool
+      GenerateSecret: false          # Must be false for browser apps
+      ExplicitAuthFlows:
+        - ALLOW_USER_PASSWORD_AUTH
+        - ALLOW_REFRESH_TOKEN_AUTH
+        - ALLOW_USER_SRP_AUTH
+      TokenValidityUnits:
+        AccessToken:  hours
+        IdToken:      hours
+        RefreshToken: days
+      AccessTokenValidity:  1        # 1 hour
+      IdTokenValidity:      1        # 1 hour
+      RefreshTokenValidity: 30       # 30 days
+
+  # Admin group in Cognito
+  CognitoAdminGroup:
+    Type: AWS::Cognito::UserPoolGroup
+    Properties:
+      GroupName:    admins
+      UserPoolId:   !Ref CognitoUserPool
+      Description:  "CampusKart administrators – can access moderation endpoints"
+
+  # ════════════════════════════════════════════════════
+  # API GATEWAY HTTP API
+  # ════════════════════════════════════════════════════
+  CampusKartApi:
+    Type: AWS::Serverless::HttpApi
+    Properties:
+      StageName: !Ref Stage
+      Description: CampusKart REST API
+
+      # CORS — allow the frontend domain
+      CorsConfiguration:
+        AllowOrigins:
+          - !Ref AllowedOrigin
+        AllowMethods:
+          - GET
+          - POST
+          - PUT
+          - PATCH
+          - DELETE
+          - OPTIONS
+        AllowHeaders:
+          - Content-Type
+          - Authorization
+          - X-Amz-Date
+          - X-Api-Key
+        MaxAge: 300
+
+      # Cognito JWT authorizer
+      Auth:
+        DefaultAuthorizer: CognitoAuthorizer
+        Authorizers:
+          CognitoAuthorizer:
+            IdentitySource: $request.header.Authorization
+            JwtConfiguration:
+              issuer:   !Sub "https://cognito-idp.${AWS::Region}.amazonaws.com/${CognitoUserPool}"
+              audience:
+                - !Ref CognitoUserPoolClient
+
+      # API-level throttling (requests per second)
+      DefaultRouteSettings:
+        ThrottlingBurstLimit:  50
+        ThrottlingRateLimit:   20
+
+  # ════════════════════════════════════════════════════
+  # LAMBDA LAYER  (shared node_modules)
+  # ════════════════════════════════════════════════════
+  DependenciesLayer:
+    Type: AWS::Serverless::LayerVersion
+    Properties:
+      LayerName:         campuskart-dependencies
+      ContentUri:        src/layer/
+      CompatibleRuntimes: [nodejs22.x]
+    Metadata:
+      BuildMethod: nodejs22.x
+
+  # ════════════════════════════════════════════════════
+  # LAMBDA FUNCTIONS
+  # ════════════════════════════════════════════════════
+
+  # ── Products ─────────────────────────────────────────
+  GetProductsFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub "campuskart-get-products-${Stage}"
+      CodeUri:      src/handlers/
+      Handler:      products.getProductsHandler
+      Description:  List / search products (public, no auth required)
+      Events:
+        GetProducts:
+          Type:  HttpApi
+          Properties:
+            ApiId:     !Ref CampusKartApi
+            Path:      /products
+            Method:    GET
+            Auth:
+              Authorizer: NONE    # Public endpoint
+      Policies:
+        - DynamoDBReadPolicy:
+            TableName: !Ref ListingsTable
+
+  GetProductFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub "campuskart-get-product-${Stage}"
+      CodeUri:      src/handlers/
+      Handler:      products.getProductHandler
+      Description:  Get a single product by ID (public)
+      Events:
+        GetProduct:
+          Type:  HttpApi
+          Properties:
+            ApiId:  !Ref CampusKartApi
+            Path:   /products/{listingId}
+            Method: GET
+            Auth:
+              Authorizer: NONE
+      Policies:
+        - DynamoDBReadPolicy:
+            TableName: !Ref ListingsTable
+        - DynamoDBReadPolicy:
+            TableName: !Ref UsersTable
+
+  CreateProductFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub "campuskart-create-product-${Stage}"
+      CodeUri:      src/handlers/
+      Handler:      products.createProductHandler
+      Description:  Create a new listing (requires auth)
+      Events:
+        CreateProduct:
+          Type:  HttpApi
+          Properties:
+            ApiId:  !Ref CampusKartApi
+            Path:   /products
+            Method: POST
+            Auth:
+              Authorizer: CognitoAuthorizer
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref ListingsTable
+
+  UpdateProductFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub "campuskart-update-product-${Stage}"
+      CodeUri:      src/handlers/
+      Handler:      products.updateProductHandler
+      Description:  Update a listing (owner only)
+      Events:
+        UpdateProduct:
+          Type:  HttpApi
+          Properties:
+            ApiId:  !Ref CampusKartApi
+            Path:   /products/{listingId}
+            Method: PUT
+            Auth:
+              Authorizer: CognitoAuthorizer
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref ListingsTable
+
+  DeleteProductFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub "campuskart-delete-product-${Stage}"
+      CodeUri:      src/handlers/
+      Handler:      products.deleteProductHandler
+      Description:  Soft-delete a listing (owner only)
+      Events:
+        DeleteProduct:
+          Type:  HttpApi
+          Properties:
+            ApiId:  !Ref CampusKartApi
+            Path:   /products/{listingId}
+            Method: DELETE
+            Auth:
+              Authorizer: CognitoAuthorizer
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref ListingsTable
+
+  UpdateProductStatusFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub "campuskart-update-status-${Stage}"
+      CodeUri:      src/handlers/
+      Handler:      products.updateProductStatusHandler
+      Description:  Change listing status to RESERVED or SOLD
+      Events:
+        UpdateStatus:
+          Type:  HttpApi
+          Properties:
+            ApiId:  !Ref CampusKartApi
+            Path:   /products/{listingId}/status
+            Method: PATCH
+            Auth:
+              Authorizer: CognitoAuthorizer
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref ListingsTable
+
+  # ── Image Upload ──────────────────────────────────────
+  GetUploadUrlFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub "campuskart-upload-url-${Stage}"
+      CodeUri:      src/handlers/
+      Handler:      uploads.getUploadUrlHandler
+      Description:  Generate a presigned S3 URL for image upload
+      Events:
+        GetUploadUrl:
+          Type:  HttpApi
+          Properties:
+            ApiId:  !Ref CampusKartApi
+            Path:   /uploads/presigned
+            Method: POST
+            Auth:
+              Authorizer: CognitoAuthorizer
+      Policies:
+        - S3WritePolicy:
+            BucketName: !Ref ImagesBucket
+
+  # ── Wishlist ──────────────────────────────────────────
+  GetWishlistFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub "campuskart-get-wishlist-${Stage}"
+      CodeUri:      src/handlers/
+      Handler:      wishlist.getWishlistHandler
+      Events:
+        GetWishlist:
+          Type:  HttpApi
+          Properties:
+            ApiId:  !Ref CampusKartApi
+            Path:   /wishlist
+            Method: GET
+            Auth:
+              Authorizer: CognitoAuthorizer
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref WishlistsTable
+        - DynamoDBReadPolicy:
+            TableName: !Ref ListingsTable
+
+  AddToWishlistFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub "campuskart-add-wishlist-${Stage}"
+      CodeUri:      src/handlers/
+      Handler:      wishlist.addToWishlistHandler
+      Events:
+        AddWishlist:
+          Type:  HttpApi
+          Properties:
+            ApiId:  !Ref CampusKartApi
+            Path:   /wishlist/{listingId}
+            Method: POST
+            Auth:
+              Authorizer: CognitoAuthorizer
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref WishlistsTable
+        - DynamoDBReadPolicy:
+            TableName: !Ref ListingsTable
+
+  RemoveFromWishlistFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub "campuskart-remove-wishlist-${Stage}"
+      CodeUri:      src/handlers/
+      Handler:      wishlist.removeFromWishlistHandler
+      Events:
+        RemoveWishlist:
+          Type:  HttpApi
+          Properties:
+            ApiId:  !Ref CampusKartApi
+            Path:   /wishlist/{listingId}
+            Method: DELETE
+            Auth:
+              Authorizer: CognitoAuthorizer
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref WishlistsTable
+
+  # ── Reports ───────────────────────────────────────────
+  SubmitReportFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub "campuskart-submit-report-${Stage}"
+      CodeUri:      src/handlers/
+      Handler:      reports.submitReportHandler
+      Events:
+        SubmitReport:
+          Type:  HttpApi
+          Properties:
+            ApiId:  !Ref CampusKartApi
+            Path:   /reports
+            Method: POST
+            Auth:
+              Authorizer: CognitoAuthorizer
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref ReportsTable
+        - DynamoDBReadPolicy:
+            TableName: !Ref ListingsTable
+
+  GetAdminReportsFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub "campuskart-admin-reports-${Stage}"
+      CodeUri:      src/handlers/
+      Handler:      reports.getAdminReportsHandler
+      Description:  Admin only — list all reports
+      Events:
+        AdminReports:
+          Type:  HttpApi
+          Properties:
+            ApiId:  !Ref CampusKartApi
+            Path:   /admin/reports
+            Method: GET
+            Auth:
+              Authorizer: CognitoAuthorizer
+      Policies:
+        - DynamoDBReadPolicy:
+            TableName: !Ref ReportsTable
+
+  UpdateReportStatusFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub "campuskart-update-report-${Stage}"
+      CodeUri:      src/handlers/
+      Handler:      reports.updateReportStatusHandler
+      Description:  Admin only — update report status
+      Events:
+        UpdateReport:
+          Type:  HttpApi
+          Properties:
+            ApiId:  !Ref CampusKartApi
+            Path:   /admin/reports/{reportId}
+            Method: PATCH
+            Auth:
+              Authorizer: CognitoAuthorizer
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref ReportsTable
+
+  # ── Users ─────────────────────────────────────────────
+  GetMyProfileFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub "campuskart-get-my-profile-${Stage}"
+      CodeUri:      src/handlers/
+      Handler:      users.getMyProfileHandler
+      Events:
+        GetMyProfile:
+          Type:  HttpApi
+          Properties:
+            ApiId:  !Ref CampusKartApi
+            Path:   /users/me
+            Method: GET
+            Auth:
+              Authorizer: CognitoAuthorizer
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref UsersTable
+
+  UpdateMyProfileFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub "campuskart-update-my-profile-${Stage}"
+      CodeUri:      src/handlers/
+      Handler:      users.updateMyProfileHandler
+      Events:
+        UpdateMyProfile:
+          Type:  HttpApi
+          Properties:
+            ApiId:  !Ref CampusKartApi
+            Path:   /users/me
+            Method: PUT
+            Auth:
+              Authorizer: CognitoAuthorizer
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref UsersTable
+
+  GetPublicProfileFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub "campuskart-public-profile-${Stage}"
+      CodeUri:      src/handlers/
+      Handler:      users.getPublicProfileHandler
+      Events:
+        GetPublicProfile:
+          Type:  HttpApi
+          Properties:
+            ApiId:  !Ref CampusKartApi
+            Path:   /users/{userId}/public
+            Method: GET
+            Auth:
+              Authorizer: NONE
+      Policies:
+        - DynamoDBReadPolicy:
+            TableName: !Ref UsersTable
+
+  # ── AI Assistant (optional) ───────────────────────────
+  AiAssistantFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub "campuskart-ai-${Stage}"
+      CodeUri:      src/handlers/
+      Handler:      ai.aiHandler
+      Timeout:      30         # Bedrock can be slow
+      MemorySize:   512
+      Description:  Optional — Amazon Bedrock powered descriptions and pricing
+      Environment:
+        Variables:
+          BEDROCK_ENABLED: "false"   # Set to "true" to activate
+          BEDROCK_MODEL_ID: "amazon.titan-text-express-v1"
+      Events:
+        AiDescription:
+          Type:  HttpApi
+          Properties:
+            ApiId:  !Ref CampusKartApi
+            Path:   /ai/generate-description
+            Method: POST
+            Auth:
+              Authorizer: CognitoAuthorizer
+        AiPrice:
+          Type:  HttpApi
+          Properties:
+            ApiId:  !Ref CampusKartApi
+            Path:   /ai/suggest-price
+            Method: POST
+            Auth:
+              Authorizer: CognitoAuthorizer
+      Policies:
+        # Only grant Bedrock access — DynamoDB not needed here
+        - Version: "2012-10-17"
+          Statement:
+            - Effect: Allow
+              Action:
+                - "bedrock:InvokeModel"
+              Resource:
+                - !Sub "arn:aws:bedrock:${AWS::Region}::foundation-model/amazon.titan-text-express-v1"
+
+  # ════════════════════════════════════════════════════
+  # DYNAMODB TABLES
+  # ════════════════════════════════════════════════════
+
+  # Users table
+  UsersTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub "campuskart-users-${Stage}"
+      BillingMode: PAY_PER_REQUEST      # on-demand — no capacity planning needed
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+      AttributeDefinitions:
+        - AttributeName: userId
+          AttributeType: S
+        - AttributeName: email
+          AttributeType: S
+      KeySchema:
+        - AttributeName: userId
+          KeyType: HASH
+      GlobalSecondaryIndexes:
+        - IndexName: email-index
+          KeySchema:
+            - AttributeName: email
+              KeyType: HASH
+          Projection:
+            ProjectionType: ALL
+
+  # Listings table
+  ListingsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub "campuskart-listings-${Stage}"
+      BillingMode: PAY_PER_REQUEST
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+      AttributeDefinitions:
+        - AttributeName: listingId
+          AttributeType: S
+        - AttributeName: sellerId
+          AttributeType: S
+        - AttributeName: category
+          AttributeType: S
+        - AttributeName: createdAt
+          AttributeType: S
+        - AttributeName: status
+          AttributeType: S
+      KeySchema:
+        - AttributeName: listingId
+          KeyType: HASH
+      GlobalSecondaryIndexes:
+        # Query all active listings sorted by creation time
+        - IndexName: status-createdAt-index
+          KeySchema:
+            - AttributeName: status
+              KeyType: HASH
+            - AttributeName: createdAt
+              KeyType: RANGE
+          Projection:
+            ProjectionType: ALL
+        # Query a seller's own listings
+        - IndexName: seller-createdAt-index
+          KeySchema:
+            - AttributeName: sellerId
+              KeyType: HASH
+            - AttributeName: createdAt
+              KeyType: RANGE
+          Projection:
+            ProjectionType: ALL
+        # Query by category
+        - IndexName: category-createdAt-index
+          KeySchema:
+            - AttributeName: category
+              KeyType: HASH
+            - AttributeName: createdAt
+              KeyType: RANGE
+          Projection:
+            ProjectionType: ALL
+
+  # Wishlists table  (composite key: userId + listingId)
+  WishlistsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub "campuskart-wishlists-${Stage}"
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: userId
+          AttributeType: S
+        - AttributeName: listingId
+          AttributeType: S
+      KeySchema:
+        - AttributeName: userId
+          KeyType: HASH
+        - AttributeName: listingId
+          KeyType: RANGE
+
+  # Reports table
+  ReportsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub "campuskart-reports-${Stage}"
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: reportId
+          AttributeType: S
+        - AttributeName: listingId
+          AttributeType: S
+        - AttributeName: status
+          AttributeType: S
+        - AttributeName: createdAt
+          AttributeType: S
+      KeySchema:
+        - AttributeName: reportId
+          KeyType: HASH
+      GlobalSecondaryIndexes:
+        # Let admins query all reports by status
+        - IndexName: status-createdAt-index
+          KeySchema:
+            - AttributeName: status
+              KeyType: HASH
+            - AttributeName: createdAt
+              KeyType: RANGE
+          Projection:
+            ProjectionType: ALL
+        # Let backend check if a listing has already been reported
+        - IndexName: listingId-index
+          KeySchema:
+            - AttributeName: listingId
+              KeyType: HASH
+            - AttributeName: createdAt
+              KeyType: RANGE
+          Projection:
+            ProjectionType: ALL
+
+  # ════════════════════════════════════════════════════
+  # S3 BUCKET  (product images)
+  # ════════════════════════════════════════════════════
+  ImagesBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Sub "campuskart-images-${AWS::AccountId}-${Stage}"
+      # Bucket is PRIVATE — images are served via presigned GET URLs
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls:       true
+        BlockPublicPolicy:     true
+        IgnorePublicAcls:      true
+        RestrictPublicBuckets: true
+      CorsConfiguration:
+        CorsRules:
+          - AllowedOrigins:
+              - !Ref AllowedOrigin
+            AllowedMethods:
+              - GET
+              - PUT
+            AllowedHeaders:
+              - "*"
+            MaxAge: 3600
+      # Auto-delete images after 1 year (keeps costs low)
+      LifecycleConfiguration:
+        Rules:
+          - Id:     delete-old-images
+            Status: Enabled
+            ExpirationInDays: 365
+
+# ─────────────────────────────────────────────────────
+# OUTPUTS  (shown after `sam deploy`)
+# ─────────────────────────────────────────────────────
+Outputs:
+  ApiEndpoint:
+    Description: "API Gateway endpoint URL — paste this into js/config.js as API_BASE_URL"
+    Value: !Sub "https://${CampusKartApi}.execute-api.${AWS::Region}.amazonaws.com/${Stage}"
+
+  UserPoolId:
+    Description: "Cognito User Pool ID — paste into js/config.js as COGNITO_USER_POOL_ID"
+    Value: !Ref CognitoUserPool
+
+  UserPoolClientId:
+    Description: "Cognito App Client ID — paste into js/config.js as COGNITO_CLIENT_ID"
+    Value: !Ref CognitoUserPoolClient
+
+  ImagesBucketName:
+    Description: "S3 bucket for product images"
+    Value: !Ref ImagesBucket
+
+  Region:
+    Description: "AWS region — paste into js/config.js as AWS_REGION"
+    Value: !Ref AWS::Region

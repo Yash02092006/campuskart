@@ -1,0 +1,13 @@
+{
+  "name": "campuskart-layer",
+  "version": "1.0.0",
+  "description": "Shared Lambda layer with AWS SDK v3 clients",
+  "dependencies": {
+    "@aws-sdk/client-dynamodb":        "^3.0.0",
+    "@aws-sdk/lib-dynamodb":           "^3.0.0",
+    "@aws-sdk/client-s3":              "^3.0.0",
+    "@aws-sdk/s3-request-presigner":   "^3.0.0",
+    "@aws-sdk/client-bedrock-runtime": "^3.0.0",
+    "uuid":                            "^9.0.0"
+  }
+}
