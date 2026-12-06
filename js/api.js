@@ -749,6 +749,18 @@ function subscribeToChatRealtime({ onMessage, onConversation }) {
 /* ─────────────────────────────────────
    SMART LISTING AI (SUPABASE EDGE FUNCTION)
 ───────────────────────────────────── */
+function _measureJsonUtf8Bytes(value) {
+  const serialized = JSON.stringify(value);
+  if (typeof TextEncoder !== "undefined") {
+    return new TextEncoder().encode(serialized).byteLength;
+  }
+  return new Blob([serialized]).size;
+}
+
+function _formatMb(bytes) {
+  return (Math.max(0, Number(bytes || 0)) / (1024 * 1024)).toFixed(2);
+}
+
 async function generateListingAi(payload = {}) {
   const cfg = window.APP_CONFIG || {};
   if (!_isLive()) {
@@ -765,6 +777,59 @@ async function generateListingAi(payload = {}) {
       fallback: true,
       code:     "AI_DISABLED",
       error:    "Gemini AI helper is not enabled yet.",
+    };
+  }
+
+  const maxImages = cfg.MAX_AI_IMAGES || 5;
+  const maxSingleBytes = cfg.AI_SINGLE_IMAGE_MAX_BYTES || 1000000;
+  const maxRequestBytes = cfg.AI_REQUEST_MAX_BYTES || 5500000;
+  const rawImages = Array.isArray(payload.images) ? payload.images : [];
+
+  if (rawImages.length > maxImages) {
+    return {
+      ok:       false,
+      fallback: false,
+      status:   400,
+      code:     "TOO_MANY_IMAGES",
+      error:    `You can analyze up to ${maxImages} images per request.`,
+    };
+  }
+
+  for (let i = 0; i < rawImages.length; i++) {
+    const b64 = typeof rawImages[i]?.data === "string" ? rawImages[i].data : "";
+    const padding = b64.endsWith("==") ? 2 : b64.endsWith("=") ? 1 : 0;
+    const estBinaryBytes = Math.floor((b64.length * 3) / 4) - padding;
+    if (estBinaryBytes > maxSingleBytes) {
+      return {
+        ok:       false,
+        fallback: false,
+        status:   413,
+        code:     "IMAGE_TOO_LARGE",
+        error:    `Photo #${i + 1} (${_formatMb(estBinaryBytes)} MB) exceeds the 1 MB per-image AI limit.`,
+      };
+    }
+  }
+
+  const requestBody = {
+    title:         payload.title || "",
+    category:      payload.category || "",
+    condition:     payload.condition || "",
+    price:         payload.price ?? null,
+    originalPrice: payload.originalPrice ?? null,
+    age:           payload.age || "",
+    details:       payload.details || "",
+    images:        rawImages,
+  };
+
+  const payloadBytes = _measureJsonUtf8Bytes(requestBody);
+  if (payloadBytes > maxRequestBytes) {
+    return {
+      ok:           false,
+      fallback:     false,
+      status:       413,
+      code:         "PAYLOAD_TOO_LARGE",
+      payloadBytes,
+      error:        `AI request size (${_formatMb(payloadBytes)} MB) exceeds the ${_formatMb(maxRequestBytes)} MB upload limit. Remove a photo or use smaller images.`,
     };
   }
 
@@ -792,16 +857,7 @@ async function generateListingAi(payload = {}) {
 
     const fnName = cfg.GEMINI_FUNCTION_NAME || "generate-listing-ai";
     const { data, error } = await client.functions.invoke(fnName, {
-      body: {
-        title:         payload.title || "",
-        category:      payload.category || "",
-        condition:     payload.condition || "",
-        price:         payload.price ?? null,
-        originalPrice: payload.originalPrice ?? null,
-        age:           payload.age || "",
-        details:       payload.details || "",
-        images:        Array.isArray(payload.images) ? payload.images : [],
-      },
+      body: requestBody,
     });
 
     if (error) {
@@ -819,8 +875,23 @@ async function generateListingAi(payload = {}) {
       const code = (serverBody && serverBody.code) || "";
       const serverMsg = (serverBody && serverBody.error) || "";
 
+      if (status === 413 || code === "PAYLOAD_TOO_LARGE") {
+        const sentMb = _formatMb(payloadBytes);
+        const detail = /request payload is too large/i.test(serverMsg)
+          ? `Server rejected this ${sentMb} MB request (HTTP 413). Deploy the updated generate-listing-ai Edge Function in Supabase (6 MB limit) or retry with fewer photos.`
+          : (serverMsg || `AI request (${sentMb} MB) exceeds the server payload limit. Try fewer or smaller photos.`);
+        return {
+          ok:           false,
+          fallback:     false,
+          status:       413,
+          code:         "PAYLOAD_TOO_LARGE",
+          payloadBytes,
+          error:        detail,
+        };
+      }
+
       // Input validation errors should prompt the user instead of silently guessing.
-      if (status === 400 || status === 413 || status === 415) {
+      if (status === 400 || status === 415) {
         return {
           ok:       false,
           fallback: false,

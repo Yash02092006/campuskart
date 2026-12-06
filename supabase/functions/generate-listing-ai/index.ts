@@ -22,8 +22,8 @@ const GEMINI_API_REVISION = "2026-05-20";
 const GEMINI_TIMEOUT_MS = 28_000;
 
 const MAX_IMAGES = 5;
-const MAX_SINGLE_IMAGE_BYTES = 1_500_000; // ~1.5 MB decoded (client resizes before sending)
-const MAX_BODY_BYTES = 4_500_000; // ~4.5 MB JSON payload ceiling for up to 5 compressed images
+const MAX_SINGLE_IMAGE_BYTES = 1_048_576; // 1 MiB decoded image binary limit (client targets < 1 MB)
+const MAX_BODY_BYTES = 6_000_000; // 6 MB serialized JSON ceiling supporting up to 5 compressed photos + metadata
 const MAX_PRICE_INR = 10_000_000;
 
 const ALLOWED_IMAGE_MIME_TYPES = new Set([
@@ -238,7 +238,7 @@ function validateBase64Image(rawImg: unknown, index: number): { image?: Validate
   const estimatedBytes = Math.floor((compactBase64.length * 3) / 4) - padding;
   if (estimatedBytes <= 0 || estimatedBytes > MAX_SINGLE_IMAGE_BYTES) {
     return {
-      error: `Compressed image #${index + 1} exceeds the analysis payload limit. Try fewer or smaller photos.`,
+      error: `Compressed image #${index + 1} exceeds the 1 MB per-image limit. Try a smaller photo.`,
     };
   }
 
@@ -575,11 +575,17 @@ Deno.serve(async (req: Request): Promise<Response> => {
   try {
     const contentLengthHeader = Number(req.headers.get("Content-Length") || "0");
     if (Number.isFinite(contentLengthHeader) && contentLengthHeader > MAX_BODY_BYTES) {
-      return jsonResponse({ code: "PAYLOAD_TOO_LARGE", error: "Images and details exceed maximum payload size." }, 413);
+      return jsonResponse({
+        code: "PAYLOAD_TOO_LARGE",
+        error: "Images and details exceed the 6 MB AI payload limit. Try fewer or smaller photos.",
+      }, 413);
     }
     rawBodyText = await req.text();
     if (new TextEncoder().encode(rawBodyText).byteLength > MAX_BODY_BYTES) {
-      return jsonResponse({ code: "PAYLOAD_TOO_LARGE", error: "Images and details exceed maximum payload size." }, 413);
+      return jsonResponse({
+        code: "PAYLOAD_TOO_LARGE",
+        error: "Images and details exceed the 6 MB AI payload limit. Try fewer or smaller photos.",
+      }, 413);
     }
   } catch {
     return jsonResponse({ code: "INVALID_BODY", error: "Could not read request body." }, 400);

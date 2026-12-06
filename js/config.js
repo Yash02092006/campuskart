@@ -29,8 +29,13 @@ const CONFIG = {
   DEFAULT_CAMPUS_ID: "lpu",
 
   // Application Constants
-  APP_NAME:     "CampusKart",
-  MAX_IMAGE_MB: 5,
+  APP_NAME:                  "CampusKart",
+  MAX_IMAGE_MB:              5,
+  MAX_AI_IMAGES:             5,
+  AI_IMAGE_MAX_DIM:          1280,
+  AI_SINGLE_IMAGE_MAX_BYTES: 1000000, // Compress each AI photo below 1 MB binary before Base64
+  AI_REQUEST_TARGET_BYTES:   4200000, // Target serialized JSON size for 1-5 images
+  AI_REQUEST_MAX_BYTES:      5500000, // Hard client JSON ceiling aligned below Edge Function 6 MB limit
 
   // Gemini Edge Function integration (key lives only in Supabase server secrets)
   GEMINI_ENABLED:       true,

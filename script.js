@@ -1869,77 +1869,223 @@ function _isSupportedImageFile(file) {
   return ALLOWED_IMAGE_EXT.has(ext);
 }
 
-function _prepareImageRecord(file) {
-  return new Promise((resolve, reject) => {
-    if (!_isSupportedImageFile(file)) {
-      reject(new Error(`"${file.name}" is not a supported format. Use JPG, JPEG, PNG, or WEBP.`));
-      return;
+function _canvasToBlob(canvas, mimeType, quality) {
+  return new Promise((resolve) => {
+    try {
+      canvas.toBlob((blob) => resolve(blob || null), mimeType, quality);
+    } catch {
+      resolve(null);
     }
-    const maxBytes = ((window.APP_CONFIG && window.APP_CONFIG.MAX_IMAGE_MB) || 5) * 1024 * 1024;
-    if (file.size <= 0 || file.size > maxBytes) {
-      reject(new Error(`"${file.name}" exceeds the ${ (window.APP_CONFIG && window.APP_CONFIG.MAX_IMAGE_MB) || 5 } MB limit.`));
-      return;
-    }
-
-    const objectUrl = URL.createObjectURL(file);
-    const img = new Image();
-    img.onload = () => {
-      try {
-        const maxEdge = 1024;
-        let width  = img.naturalWidth || img.width;
-        let height = img.naturalHeight || img.height;
-        if (!width || !height) {
-          URL.revokeObjectURL(objectUrl);
-          reject(new Error(`"${file.name}" appears to be corrupted.`));
-          return;
-        }
-        if (width > maxEdge || height > maxEdge) {
-          const scale = Math.min(maxEdge / width, maxEdge / height);
-          width  = Math.max(1, Math.round(width * scale));
-          height = Math.max(1, Math.round(height * scale));
-        }
-
-        const canvas = document.createElement("canvas");
-        canvas.width  = width;
-        canvas.height = height;
-        const ctx = canvas.getContext("2d");
-        if (!ctx) {
-          URL.revokeObjectURL(objectUrl);
-          reject(new Error("Browser image processor is unavailable."));
-          return;
-        }
-        // Paint white background for transparent PNGs/WEBPs before JPEG compression.
-        ctx.fillStyle = "#ffffff";
-        ctx.fillRect(0, 0, width, height);
-        ctx.drawImage(img, 0, 0, width, height);
-
-        const dataUrl = canvas.toDataURL("image/jpeg", 0.82);
-        const commaIdx = dataUrl.indexOf(",");
-        const base64 = commaIdx >= 0 ? dataUrl.slice(commaIdx + 1) : "";
-        if (!base64) {
-          URL.revokeObjectURL(objectUrl);
-          reject(new Error(`Could not compress "${file.name}".`));
-          return;
-        }
-
-        resolve({
-          id:         (crypto && crypto.randomUUID) ? crypto.randomUUID() : `${Date.now()}-${Math.random()}`,
-          file,
-          previewUrl: objectUrl,
-          aiMimeType: "image/jpeg",
-          aiBase64:   base64,
-        });
-      } catch {
-        URL.revokeObjectURL(objectUrl);
-        reject(new Error(`Could not process "${file.name}". It may be corrupted.`));
-      }
-    };
-    img.onerror = () => {
-      URL.revokeObjectURL(objectUrl);
-      reject(new Error(`Could not read "${file.name}". It may be corrupted or an invalid image.`));
-    };
-    img.src = objectUrl;
   });
+}
+
+function _blobToBase64(blob) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const dataUrl = typeof reader.result === "string" ? reader.result : "";
+      const commaIdx = dataUrl.indexOf(",");
+      const base64 = commaIdx >= 0 ? dataUrl.slice(commaIdx + 1) : "";
+      if (!base64) {
+        reject(new Error("Could not encode compressed image."));
+        return;
+      }
+      resolve(base64);
+    };
+    reader.onerror = () => reject(new Error("Could not read compressed image data."));
+    reader.readAsDataURL(blob);
+  });
+}
+
+function _loadImageElement(srcUrl) {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => resolve(img);
+    img.onerror = () => reject(new Error("Could not decode image."));
+    img.src = srcUrl;
+  });
+}
+
+function _computeScaledDimensions(naturalW, naturalH, maxDim) {
+  let width = naturalW;
+  let height = naturalH;
+  if (width > maxDim || height > maxDim) {
+    const scale = Math.min(maxDim / width, maxDim / height);
+    width = Math.max(1, Math.round(width * scale));
+    height = Math.max(1, Math.round(height * scale));
+  }
+  return { width, height };
+}
+
+async function _compressImageToTarget(img, maxBinaryBytes, startMaxDim = 1280) {
+  const naturalW = img.naturalWidth || img.width;
+  const naturalH = img.naturalHeight || img.height;
+  if (!naturalW || !naturalH) {
+    throw new Error("Image appears to be corrupted.");
+  }
+
+  const dimSteps = [startMaxDim, 1024, 800, 640].filter(
+    (d, idx, arr) => d <= startMaxDim && arr.indexOf(d) === idx
+  );
+  const qualitySteps = [0.84, 0.72, 0.60, 0.48, 0.36];
+
+  let smallestBlob = null;
+  let smallestDims = { width: naturalW, height: naturalH };
+
+  for (const dimLimit of dimSteps) {
+    const { width, height } = _computeScaledDimensions(naturalW, naturalH, dimLimit);
+    const canvas = document.createElement("canvas");
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) throw new Error("Browser image processor is unavailable.");
+
+    // Paint solid white background for transparent PNG/WEBP uploads.
+    ctx.fillStyle = "#ffffff";
+    ctx.fillRect(0, 0, width, height);
+    ctx.drawImage(img, 0, 0, width, height);
+
+    for (const q of qualitySteps) {
+      // Try WebP first when supported (typically smaller for photos), then JPEG fallback.
+      const webpBlob = await _canvasToBlob(canvas, "image/webp", q);
+      const jpegBlob = await _canvasToBlob(canvas, "image/jpeg", q);
+
+      const candidates = [webpBlob, jpegBlob].filter(
+        (b) => b && (b.type === "image/webp" || b.type === "image/jpeg") && b.size > 0
+      );
+      candidates.sort((a, b) => a.size - b.size);
+      const picked = candidates[0] || null;
+
+      if (picked && (!smallestBlob || picked.size < smallestBlob.size)) {
+        smallestBlob = picked;
+        smallestDims = { width, height };
+      }
+
+      if (picked && picked.size < maxBinaryBytes) {
+        const base64 = await _blobToBase64(picked);
+        return {
+          blob: picked,
+          mimeType: picked.type,
+          base64,
+          binaryBytes: picked.size,
+          width,
+          height,
+        };
+      }
+    }
+  }
+
+  if (smallestBlob && smallestBlob.size < maxBinaryBytes) {
+    const base64 = await _blobToBase64(smallestBlob);
+    return {
+      blob: smallestBlob,
+      mimeType: smallestBlob.type,
+      base64,
+      binaryBytes: smallestBlob.size,
+      width: smallestDims.width,
+      height: smallestDims.height,
+    };
+  }
+
+  throw new Error("Could not compress photo below 1 MB even after resizing. Try another image.");
+}
+
+async function _prepareImageRecord(file) {
+  if (!_isSupportedImageFile(file)) {
+    throw new Error(`"${file.name}" is not a supported format. Use JPG, JPEG, PNG, or WEBP.`);
+  }
+  const maxUploadBytes = ((window.APP_CONFIG && window.APP_CONFIG.MAX_IMAGE_MB) || 5) * 1024 * 1024;
+  if (file.size <= 0 || file.size > maxUploadBytes) {
+    throw new Error(`"${file.name}" exceeds the ${(window.APP_CONFIG && window.APP_CONFIG.MAX_IMAGE_MB) || 5} MB limit.`);
+  }
+
+  const cfg = window.APP_CONFIG || {};
+  const maxDim = cfg.AI_IMAGE_MAX_DIM || 1280;
+  const maxSingleBytes = cfg.AI_SINGLE_IMAGE_MAX_BYTES || 1000000;
+
+  const objectUrl = URL.createObjectURL(file);
+  try {
+    const img = await _loadImageElement(objectUrl);
+    const compressed = await _compressImageToTarget(img, maxSingleBytes, maxDim);
+    return {
+      id:            (crypto && crypto.randomUUID) ? crypto.randomUUID() : `${Date.now()}-${Math.random()}`,
+      file,
+      previewUrl:    objectUrl,
+      aiMimeType:    compressed.mimeType,
+      aiBase64:      compressed.base64,
+      aiBinaryBytes: compressed.binaryBytes,
+      aiWidth:       compressed.width,
+      aiHeight:      compressed.height,
+    };
+  } catch (err) {
+    URL.revokeObjectURL(objectUrl);
+    throw (err instanceof Error ? err : new Error(`Could not process "${file.name}".`));
+  }
+}
+
+function _formatAiByteSize(bytes) {
+  const b = Math.max(0, Number(bytes || 0));
+  if (b < 1024 * 1024) return `${Math.max(1, Math.round(b / 1024))} KB`;
+  return `${(b / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+function _measureSerializedJsonBytes(payload) {
+  const json = JSON.stringify(payload);
+  if (typeof TextEncoder !== "undefined") {
+    return new TextEncoder().encode(json).byteLength;
+  }
+  return new Blob([json]).size;
+}
+
+async function _fitSellImagesToPayloadBudget(requestBase) {
+  if (!_sellImages.length) return;
+  const cfg = window.APP_CONFIG || {};
+  const targetBytes = cfg.AI_REQUEST_TARGET_BYTES || 4200000;
+  const maxSingleBytes = cfg.AI_SINGLE_IMAGE_MAX_BYTES || 1000000;
+
+  const currentPayload = {
+    title:         requestBase.title,
+    category:      requestBase.category,
+    condition:     requestBase.condition,
+    price:         requestBase.price,
+    originalPrice: requestBase.originalPrice,
+    age:           requestBase.age,
+    details:       requestBase.details,
+    images:        _sellImages.map((img) => ({ mimeType: img.aiMimeType, data: img.aiBase64 })),
+  };
+
+  if (_measureSerializedJsonBytes(currentPayload) <= targetBytes) return;
+
+  const metaBytes = _measureSerializedJsonBytes({ ...currentPayload, images: [] });
+  const availableBase64Bytes = Math.max(200000, targetBytes - metaBytes - (_sellImages.length * 64));
+  const perImageBinaryBudget = Math.max(
+    120000,
+    Math.min(maxSingleBytes, Math.floor((availableBase64Bytes * 3) / (4 * _sellImages.length)) - 1024)
+  );
+
+  for (let i = 0; i < _sellImages.length; i++) {
+    const rec = _sellImages[i];
+    if ((rec.aiBinaryBytes || 0) <= perImageBinaryBudget) continue;
+    const img = await _loadImageElement(rec.previewUrl);
+    const recompressed = await _compressImageToTarget(img, perImageBinaryBudget, cfg.AI_IMAGE_MAX_DIM || 1280);
+    rec.aiMimeType = recompressed.mimeType;
+    rec.aiBase64 = recompressed.base64;
+    rec.aiBinaryBytes = recompressed.binaryBytes;
+    rec.aiWidth = recompressed.width;
+    rec.aiHeight = recompressed.height;
+  }
+}
+
+function _updateAiImageSummaryText() {
+  if (_sellImages.length === 0) {
+    _setImageProgressText("");
+    return;
+  }
+  const totalBinary = _sellImages.reduce((sum, item) => sum + (item.aiBinaryBytes || 0), 0);
+  const estJson = Math.round(totalBinary * 1.34);
+  _setImageProgressText(
+    `${_sellImages.length} / ${MAX_SELL_IMAGES} photo(s) compressed · ${_formatAiByteSize(totalBinary)} binary (~${_formatAiByteSize(estJson)} AI payload)`
+  );
 }
 
 function _setImageProgressText(message) {
@@ -2027,7 +2173,7 @@ function removeSellImageAt(index) {
   if (removed && removed.previewUrl) {
     try { URL.revokeObjectURL(removed.previewUrl); } catch {}
   }
-  _setImageProgressText(_sellImages.length > 0 ? `${_sellImages.length} / ${MAX_SELL_IMAGES} photo(s) ready` : "");
+  _updateAiImageSummaryText();
   _syncSellImageUIs();
 }
 
@@ -2047,7 +2193,7 @@ async function addListingImageFiles(fileList) {
     selectedFiles = files.slice(0, remaining);
   }
 
-  _setImageProgressText(`Preparing ${selectedFiles.length} image(s) for preview & AI analysis…`);
+  _setImageProgressText(`Compressing ${selectedFiles.length} image(s) to <= 1280px & < 1 MB…`);
   for (const file of selectedFiles) {
     try {
       const record = await _prepareImageRecord(file);
@@ -2057,11 +2203,7 @@ async function addListingImageFiles(fileList) {
     }
   }
 
-  _setImageProgressText(
-    _sellImages.length > 0
-      ? `${_sellImages.length} / ${MAX_SELL_IMAGES} photo(s) compressed & ready for AI`
-      : ""
-  );
+  _updateAiImageSummaryText();
   _syncSellImageUIs();
 }
 
@@ -2090,11 +2232,7 @@ async function handleReplaceImageSelected(event) {
     showToast(err.message || "Could not replace image.", "error");
   }
 
-  _setImageProgressText(
-    _sellImages.length > 0
-      ? `${_sellImages.length} / ${MAX_SELL_IMAGES} photo(s) compressed & ready for AI`
-      : ""
-  );
+  _updateAiImageSummaryText();
   _syncSellImageUIs();
 }
 
@@ -2687,10 +2825,36 @@ async function runAiAssistant() {
   };
 
   try {
+    if (_sellImages.length > 0) {
+      await _fitSellImagesToPayloadBudget(inputs);
+      inputs.images = _sellImages.map((img) => ({ mimeType: img.aiMimeType, data: img.aiBase64 }));
+      _updateAiImageSummaryText();
+    }
+
+    const requestBodyForSize = {
+      title:         inputs.title,
+      category:      inputs.category,
+      condition:     inputs.condition,
+      price:         inputs.price,
+      originalPrice: inputs.originalPrice,
+      age:           inputs.age,
+      details:       inputs.details,
+      images:        inputs.images,
+    };
+    const serializedBytes = _measureSerializedJsonBytes(requestBodyForSize);
+    const maxRequestBytes = (window.APP_CONFIG && window.APP_CONFIG.AI_REQUEST_MAX_BYTES) || 5500000;
+
+    if (serializedBytes > maxRequestBytes) {
+      const msg = `Selected photos plus details total ${_formatAiByteSize(serializedBytes)}, exceeding the ${_formatAiByteSize(maxRequestBytes)} AI limit. Remove a photo or upload smaller images.`;
+      _setAiStatus("error", msg, false);
+      showToast(msg, "error");
+      return;
+    }
+
     _setAiStatus(
       "loading",
       _sellImages.length > 0
-        ? `Sending ${_sellImages.length} compressed photo(s) to Gemini Vision…`
+        ? `Sending ${_sellImages.length} compressed photo(s) (${_formatAiByteSize(serializedBytes)}) to Gemini Vision…`
         : "Generating listing draft with Gemini AI…",
       false,
     );
